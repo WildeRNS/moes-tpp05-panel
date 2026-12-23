@@ -39,7 +39,7 @@
 #define FONT_DIR "/tuya/data/ui/fonts/"
 
 /* ---- fonts (tiny_ttf) ---- */
-static lv_font_t *f_small, *f_small_mode, *f_label, *f_value, *f_pct, *f_title, *f_icons, *f_batt_dir;
+static lv_font_t *f_small, *f_small_mode, *f_label, *f_value, *f_pct, *f_title, *f_icons, *f_icons_small, *f_batt_dir, *f_state;
 
 /* ---- widgets ---- */
 static lv_obj_t *title_label, *status_label, *lbl_main_warning_icon, *lbl_wifi_icon;
@@ -52,6 +52,7 @@ static lv_obj_t *batt_arc, *batt_icon_lbl, *batt_val_card;
 static lv_obj_t *graph_title, *pv_day_lbl, *pv_rem_lbl;
 static lv_obj_t *y_scale_max, *y_scale_mid, *y_scale_zero;
 static lv_obj_t *pv_canvas, *theme_btn, *theme_btn_lbl;
+static lv_obj_t *btn_light, *btn_home, *btn_light_icon, *btn_home_icon, *btn_light_lbl, *btn_home_lbl;
 
 static lv_font_t *f_icons_large, *f_icons_huge, *f_ss_clock;
 
@@ -69,6 +70,13 @@ static bool zb_bridge_up(void);
 /* ---- overlay widgets ---- */
 static lv_obj_t *battery_overlay, *home_power_overlay, *inverter_overlay;
 static lv_obj_t *ss_ov, *ss_clock;   /* screensaver: dimmed bg + big clock */
+static lv_obj_t *ss_weather_row, *ss_weather_icon, *ss_weather_temp, *ss_weather_cond;
+/* weather on the screensaver (entity set via web panel, default weather.home) */
+static char w_cond[40] = {0};
+static char w_unit[12] = "\u00B0C";
+static float w_temp = NAN;
+static bool w_valid = false;
+static int weather_tick = 0;
 static lv_obj_t *bms_back_btn_lbl, *lbl_bms_title;
 static lv_obj_t *ov_card_cap, *arc_bms_rem, *lbl_bms_rem, *lbl_bms_ah_unit;
 static lv_obj_t *ov_card_p1, *lbl_bms_volts, *lbl_bms_cycles;
@@ -93,6 +101,14 @@ static lv_obj_t *wifi_overlay, *wifi_back_btn_lbl, *lbl_wifi_title, *lbl_wifi_ss
                  *lbl_wifi_ip, *lbl_wifi_gw, *lbl_wifi_sig, *lbl_wifi_link, *lbl_wifi_mac;
 static lv_timer_t *close_wifi_timer;
 static int wifi_up = -1;
+static lv_obj_t *light_overlay, *house_overlay;
+static lv_obj_t *lightov_back_btn_lbl, *lbl_lightov_title, *lbl_light_state;
+static lv_obj_t *lightov_power_btn, *lbl_lightov_power;
+static lv_obj_t *lbl_lightov_bright, *sl_light_bright, *lbl_lightov_temp, *sl_light_temp, *lbl_lightov_err;
+static lv_obj_t *house_back_btn_lbl, *lbl_house_title, *house_stub_btn, *house_stub_lbl;
+static lv_timer_t *close_light_timer, *close_house_timer;
+/* light.corridor state (HA) */
+static int lv_light_on = -1, lv_light_bri = -1, lv_light_k = -1, lv_light_kmin = 2000, lv_light_kmax = 6500;
 
 static bool is_dark = true;
 static bool time_known = false;          /* system clock set from a real Date header */
@@ -105,7 +121,7 @@ static uint8_t *bg_buf = NULL;
 static bool bg_loaded = false;
 
 #define CANVAS_W 384
-#define CANVAS_H 220
+#define CANVAS_H 224
 static uint8_t canvas_buf[CANVAS_W * CANVAS_H * 4];
 
 /* ---- data model (filled by HA client later) ---- */
@@ -155,6 +171,10 @@ static void ha_refresh_inv(void);
 static void ui_update_bms(void);
 static void ui_update_home(void);
 static void ui_update_inverter(void);
+static void ha_refresh_light(void);
+static void ui_update_light(void);
+static void weather_refresh(void);
+static void ui_update_weather(void);
 static void build_overlays(lv_obj_t * scr);
 static void theme_check_time(void);
 static void theme_write_state(void);
@@ -224,6 +244,8 @@ static ent_t ents[] = {
     {"inv_pv_gen_day",   "Інвертор — всього за день", "sensor.anenji_anj_11kw_48v_wifi_p_pv_generation_day", ""},
     {"inv_pv1_gen_day",  "Інвертор — PV1 за день", "sensor.pv1_produced_energy_daily", ""},
     {"inv_pv2_gen_day",  "Інвертор — PV2 за день", "sensor.pv2_produced_energy_daily", ""},
+    /* Скрінсейвер: сутність погоди (поле у формі «Датчики та екран» біля світча «Погода на скрінсейвері») */
+    {"weather_entity",   "Погода на скрінсейвері — сутність", "weather.home", ""},
 };
 #define ENTS_N (int)(sizeof ents / sizeof ents[0])
 
@@ -256,6 +278,37 @@ static void ents_load(void)
     fclose(f);
 }
 
+/* set/replace a single key in entities.ini, keeping all other lines */
+static int ents_file_set(const char * key, const char * val)
+{
+    FILE * in = fopen(ENT_FILE, "r");
+    FILE * out = fopen(ENT_FILE ".tmp", "w");
+    if(!out) { if(in) fclose(in); return -1; }
+    char line[256];
+    int done = 0;
+    if(in) {
+        while(fgets(line, sizeof line, in)) {
+            char * eq = strchr(line, '=');
+            if(eq) {
+                *eq = 0;
+                if(strcmp(line, key) == 0) {
+                    if(val && val[0]) fprintf(out, "%s=%s\n", key, val);
+                    done = 1;
+                    continue;
+                }
+                *eq = '=';
+            }
+            fputs(line, out);
+        }
+        fclose(in);
+    }
+    if(!done && val && val[0]) fprintf(out, "%s=%s\n", key, val);
+    fclose(out);
+    chmod(ENT_FILE ".tmp", 0600);
+    if(rename(ENT_FILE ".tmp", ENT_FILE) != 0) { remove(ENT_FILE ".tmp"); return -1; }
+    return 1;
+}
+
 static bool ha_fetch_state(const char * entity, char * out, size_t n);
 static void apply_theme(void);
 static bool ha_fetch_key(const char * key, char * out, size_t n)
@@ -269,7 +322,7 @@ static bool ha_fetch_key(const char * key, char * out, size_t n)
 #define SETTINGS_FILE "/tuya/data/ui/settings.ini"
 enum { S_AUTO_BRIGHT, S_BRIGHT_MIN, S_BRIGHT_MAX, S_PRES_ON, S_PRES_ACTION, S_PRES_DIM,
        S_PRES_TIMEOUT, S_PRES_DIST, S_LUX_THEME, S_LUX_THRESH, S_BG_OPA_DARK, S_BG_OPA_LIGHT,
-       S_SCREENSAVER, S_COUNT };
+       S_SCREENSAVER, S_WEATHER, S_COUNT };
 
 typedef struct { const char * key; const char * label; const char * hint; int def, val, min, max, kind; } setting_t;
 static setting_t settings[S_COUNT] = {
@@ -286,6 +339,7 @@ static setting_t settings[S_COUNT] = {
     {"bg_opa_dark",       "Фон: непрозорість, темна тема", "% (0 — фон не видно, 100 — повністю)", 100, 100, 0, 100, 1},
     {"bg_opa_light",      "Фон: непрозорість, світла тема", "% (0 — фон не видно, 100 — повністю)", 44, 44, 0, 100, 1},
     {"screensaver",       "Скрінсейвер", "коли екран спить — притемнений фон + годинник по центру (замість тьмяного дашборда)", 1, 1, 0, 1, 0},
+    {"weather_on",        "Погода на скрінсейвері", "іконка, температура й опис стану внизу екрана",    1, 1, 0, 1, 0},
 };
 
 static void settings_load(void)
@@ -566,6 +620,113 @@ static bool ha_fetch_state(const char *entity, char *out, size_t n)
     return true;
 }
 
+/* POST JSON to the HA REST API (used for service calls, e.g. light.turn_on) */
+static bool http_post(const char *path, const char *body, char *out, size_t out_sz)
+{
+    struct addrinfo hints; memset(&hints, 0, sizeof hints);
+    hints.ai_family = AF_INET; hints.ai_socktype = SOCK_STREAM;
+    char portstr[16]; snprintf(portstr, sizeof portstr, "%d", ha_port);
+    struct addrinfo *res = NULL;
+    if(getaddrinfo(ha_host, portstr, &hints, &res) != 0 || !res) return false;
+    int fd = socket(res->ai_family, res->ai_socktype, 0);
+    struct timeval tv = {2, 0};
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
+    int rc = connect(fd, res->ai_addr, res->ai_addrlen);
+    freeaddrinfo(res);
+    if(rc != 0) { close(fd); return false; }
+
+    char req[1600];
+    int rn = snprintf(req, sizeof req,
+        "POST %s HTTP/1.1\r\nHost: %s:%d\r\nAuthorization: Bearer %s\r\n"
+        "Content-Type: application/json\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s",
+        path, ha_host, ha_port, ha_token, (int)strlen(body), body);
+    if(rn <= 0 || rn >= (int)sizeof req) { close(fd); return false; }
+    if(write(fd, req, (size_t)rn) != rn) { close(fd); return false; }
+
+    static char buf[4096];
+    size_t len = 0;
+    while(len < sizeof(buf) - 1) {
+        ssize_t r = read(fd, buf + len, sizeof(buf) - 1 - len);
+        if(r <= 0) break;
+        len += (size_t)r;
+    }
+    close(fd);
+    buf[len] = 0;
+    bool ok = strncmp(buf, "HTTP/1.1 2", 10) == 0;
+    char *hdr_end = strstr(buf, "\r\n\r\n");
+    if(out && out_sz) {
+        if(hdr_end) { strncpy(out, hdr_end + 4, out_sz - 1); out[out_sz - 1] = 0; }
+        else out[0] = 0;
+    }
+    return ok;
+}
+
+/* fetch light.corridor state: on/off, brightness (0-255), colour temp (K, with limits) */
+static void ha_refresh_light(void)
+{
+    if(!ha_enabled) return;
+    char body[2048], v[64];
+    if(!http_get("/api/states/light.corridor", body, sizeof body)) return;
+    int on = 0, bri = 0, k = lv_light_k, kmin = lv_light_kmin, kmax = lv_light_kmax;
+    if(json_get(body, "state", v, sizeof v)) on = strcmp(v, "on") == 0;
+    if(json_get(body, "brightness", v, sizeof v)) bri = atoi(v);
+    if(json_get(body, "color_temp_kelvin", v, sizeof v)) { int x = atoi(v); if(x > 0) k = x; }
+    if(json_get(body, "min_color_temp_kelvin", v, sizeof v)) { int x = atoi(v); if(x >= 1000) kmin = x; }
+    if(json_get(body, "max_color_temp_kelvin", v, sizeof v)) { int x = atoi(v); if(x >= 1000) kmax = x; }
+    lv_light_on = on; lv_light_bri = bri; lv_light_k = k; lv_light_kmin = kmin; lv_light_kmax = kmax;
+}
+
+/* fetch the weather entity (web-configurable via entities.ini -> weather_entity) */
+static void weather_refresh(void)
+{
+    if(!ha_enabled) { w_valid = false; return; }
+    const char * ent = ENT("weather_entity");
+    if(!ent || !ent[0]) { w_valid = false; return; }
+    char path[256], body[2048], v[64];
+    snprintf(path, sizeof path, "/api/states/%s", ent);
+    if(!http_get(path, body, sizeof body)) return;   /* keep the last good values on a transient error */
+    char cond[48];
+    if(!json_get(body, "state", cond, sizeof cond)) { w_valid = false; return; }
+    strncpy(w_cond, cond, sizeof w_cond - 1); w_cond[sizeof w_cond - 1] = 0;
+    w_temp = NAN; w_unit[0] = 0;
+    if(json_get(body, "temperature", v, sizeof v) && strncmp(v, "null", 4) != 0) {
+        float t = (float)strtod(v, NULL);
+        if(!isnan(t)) w_temp = t;
+    }
+    if(json_get(body, "temperature_unit", v, sizeof v) && v[0]) strncpy(w_unit, v, sizeof w_unit - 1);
+    w_unit[sizeof w_unit - 1] = 0;
+    if(!w_unit[0]) strcpy(w_unit, "\u00B0C");
+    w_valid = true;
+}
+
+static void ui_update_weather(void)
+{
+    if(!ss_weather_row) return;
+    if(!w_valid || !w_cond[0] || !settings[S_WEATHER].val) { lv_obj_add_flag(ss_weather_row, LV_OBJ_FLAG_HIDDEN); return; }
+    const char * icon = "\uE2BD";   /* cloud */
+    const char * uk = NULL;
+    if(!strcmp(w_cond, "sunny")) { uk = "Сонячно"; icon = "\uE430"; }
+    else if(!strcmp(w_cond, "clear-night")) { uk = "Ясно"; icon = "\uE1F9"; }
+    else if(!strcmp(w_cond, "partlycloudy")) { uk = "Мінлива хмарність"; icon = "\uF172"; }
+    else if(!strcmp(w_cond, "cloudy")) { uk = "Хмарно"; icon = "\uE2BD"; }
+    else if(!strcmp(w_cond, "rainy")) { uk = "Дощ"; icon = "\uF176"; }
+    else if(!strcmp(w_cond, "pouring")) { uk = "Сильний дощ"; icon = "\uF176"; }
+    else if(!strcmp(w_cond, "snowy")) { uk = "Сніг"; icon = "\uEB3B"; }
+    else if(!strcmp(w_cond, "snowy-rainy")) { uk = "Сніг із дощем"; icon = "\uEB3B"; }
+    else if(!strcmp(w_cond, "fog")) { uk = "Туман"; icon = "\uE818"; }
+    else if(!strcmp(w_cond, "windy") || !strcmp(w_cond, "windy-variant")) { uk = "Вітряно"; icon = "\uEFD8"; }
+    else if(!strncmp(w_cond, "lightning", 9)) { uk = "Гроза"; icon = "\uEBDB"; }
+    else if(!strcmp(w_cond, "hail")) { uk = "Град"; icon = "\uE9B1"; }
+    else if(!strcmp(w_cond, "exceptional")) { uk = "Незвичайна погода"; icon = "\uE2BD"; }
+    if(!uk) uk = w_cond;
+    lv_label_set_text(ss_weather_icon, icon);
+    lv_label_set_text(ss_weather_cond, uk);
+    if(isnan(w_temp)) lv_label_set_text(ss_weather_temp, "");
+    else lv_label_set_text_fmt(ss_weather_temp, "%.1f%s", w_temp, w_unit);
+    lv_obj_remove_flag(ss_weather_row, LV_OBJ_FLAG_HIDDEN);
+}
+
 static void parse_pv_history(const char *s)
 {
     pv_count = 0;
@@ -645,10 +806,12 @@ fail:
 
 static void ha_timer_cb(lv_timer_t * t)
 {
-    if(ents_dirty) { ents_dirty = 0; ents_load(); }
-    if(settings_dirty) { settings_dirty = 0; apply_theme(); }   /* e.g. bg opacity changed in web UI */
+    if(ents_dirty) { ents_dirty = 0; ents_load(); weather_tick = 0; }
+    if(settings_dirty) { settings_dirty = 0; apply_theme(); ui_update_weather(); weather_tick = 0; }
     theme_check_time();
     ha_refresh();
+    if(overlay_visible(light_overlay)) { ha_refresh_light(); ui_update_light(); }
+    if(!ha_fail && settings[S_WEATHER].val && weather_tick-- <= 0) { weather_tick = 11; weather_refresh(); ui_update_weather(); }
     lv_timer_set_period(t, ha_fail ? 15000 : 5000);
 }
 
@@ -695,7 +858,7 @@ static size_t ap(char * buf, size_t o, size_t cap, const char * fmt, ...)
     return o + (size_t)n;
 }
 
-/* group boundaries inside ents[] (main / BMS / Електрика / Інвертор) */
+/* group boundaries inside ents[] (main / BMS / Електрика / Інвертор); weather_entity (41) is edited in settings */
 static const int ENT_GROUP_START[5] = {0, 12, 20, 30, 41};
 static const char * ENT_GROUP_NAME[4] = {"Головний екран", "BMS", "Електрика", "Інвертор"};
 
@@ -895,6 +1058,14 @@ static size_t web_page(char * buf, size_t cap)
                 st->val == 0 ? " selected" : "", st->val == 1 ? " selected" : "", st->hint);
         }
     }
+    {
+        char esc_we[160];
+        html_escape(ENT("weather_entity"), esc_we, sizeof esc_we);
+        o = ap(buf, o, cap,
+            "<label class=\"field\">Погода — сутність HA <span class=\"key\">weather_entity</span>"
+            "<input type=\"text\" name=\"weather_entity\" value=\"%s\" placeholder=\"weather.home\" spellcheck=\"false\" autocomplete=\"off\" autocapitalize=\"off\">"
+            "<small>сутність типу weather.* для скрінсейвера</small></label>", esc_we);
+    }
     o = ap(buf, o, cap, "</div><div class=\"actions\"><button type=\"submit\">Зберегти налаштування</button></div></section></form>");
 
     /* entities grouped by screen section */
@@ -924,7 +1095,7 @@ static int web_save(const char * body, size_t blen)
     char * copy = (char *)malloc(blen + 1);
     if(!copy) { fclose(f); return -1; }
     memcpy(copy, body, blen); copy[blen] = 0;
-    int changed = 0, lines = 0;
+    int changed = 0, lines = 0, has_weather = 0;
     char * q = copy;
     while(q && *q) {
         char * amp = strchr(q, '&');
@@ -938,11 +1109,17 @@ static int web_save(const char * body, size_t blen)
             char * v = val; while(*v == ' ') v++;
             size_t vl = strlen(v); while(vl && v[vl - 1] == ' ') v[--vl] = 0;
             if(ent_find(key)) {
+                if(strcmp(key, "weather_entity") == 0) has_weather = 1;
                 if(v[0]) { fprintf(f, "%s=%s\n", key, v); lines++; }
                 changed = 1;
             }
         }
         q = amp ? amp + 1 : NULL;
+    }
+    if(!has_weather) {
+        /* weather entity is edited in the settings form -> keep its current value */
+        const char * we = ENT("weather_entity");
+        if(we && we[0]) { fprintf(f, "weather_entity=%s\n", we); lines++; }
     }
     free(copy);
     fclose(f);
@@ -965,7 +1142,8 @@ static int web_save_settings(const char * body, size_t blen)
     char * copy = (char *)malloc(blen + 1);
     if(!copy) return -1;
     memcpy(copy, body, blen); copy[blen] = 0;
-    int changed = 0;
+    int changed = 0, has_went = 0;
+    char went[96] = "";
     char * q = copy;
     while(q && *q) {
         char * amp = strchr(q, '&');
@@ -976,19 +1154,33 @@ static int web_save_settings(const char * body, size_t blen)
             char key[64], val[96];
             url_decode(q, key, sizeof key);
             url_decode(eq + 1, val, sizeof val);
-            int idx = settings_index(key);
-            if(idx >= 0) {
-                int v = atoi(val);
-                if(v < settings[idx].min) v = settings[idx].min;
-                if(v > settings[idx].max) v = settings[idx].max;
-                settings[idx].val = v;
-                changed = 1;
+            if(strcmp(key, "weather_entity") == 0) {
+                char * wv = val; while(*wv == ' ') wv++;
+                size_t wl = strlen(wv); while(wl && wv[wl - 1] == ' ') wv[--wl] = 0;
+                if(wv[0]) { snprintf(went, sizeof went, "%s", wv); has_went = 1; }
+            } else {
+                int idx = settings_index(key);
+                if(idx >= 0) {
+                    int v = atoi(val);
+                    if(v < settings[idx].min) v = settings[idx].min;
+                    if(v > settings[idx].max) v = settings[idx].max;
+                    settings[idx].val = v;
+                    changed = 1;
+                }
             }
         }
         q = amp ? amp + 1 : NULL;
     }
+    int ent_changed = 0;
+    if(has_went) {
+        ents_file_set("weather_entity", went);
+        ent_t * we = ent_find("weather_entity");
+        if(we) snprintf(we->val, sizeof we->val, "%s", went);
+        ents_dirty = 1;
+        ent_changed = 1;
+    }
     free(copy);
-    if(!changed) return 0;
+    if(!changed && !ent_changed) return 0;
     FILE * f = fopen(SETTINGS_FILE ".tmp", "w");
     if(!f) return -1;
     for(int i = 0; i < S_COUNT; i++) fprintf(f, "%s=%d\n", settings[i].key, settings[i].val);
@@ -1395,7 +1587,8 @@ static void theme_walk(lv_obj_t * root, bool dark)
     for(uint32_t i = 0; i < cnt; i++) {
         lv_obj_t * o = lv_obj_get_child(root, i);
         if(lv_obj_check_type(o, &lv_label_class)) {
-            if(lv_color_eq(lv_obj_get_style_text_color(o, 0), lv_color_hex(COL_WHITE)))
+            lv_color_t tc = lv_obj_get_style_text_color(o, 0);
+            if(lv_color_eq(tc, lv_color_hex(COL_WHITE)) || lv_color_eq(tc, lv_color_hex(COL_BLACK)))
                 lv_obj_set_style_text_color(o, lv_color_hex(dark ? COL_WHITE : COL_BLACK), 0);
         } else if(lv_obj_check_type(o, &lv_obj_class)) {
             lv_color_t bg = lv_obj_get_style_bg_color(o, 0);
@@ -1451,13 +1644,14 @@ static void apply_theme(void)
         lv_obj_set_style_bg_image_src(scr, &bg_dsc, 0);
         lv_obj_set_style_bg_image_opa(scr, (lv_opa_t)((pct * 255 + 50) / 100), 0);
     }
-    lv_obj_set_style_text_color(title_label, lv_color_hex(text_primary), 0);
-    lv_obj_set_style_text_color(graph_title, lv_color_hex(text_primary), 0);
-    lv_obj_set_style_text_color(pv_day_lbl, lv_color_hex(text_primary), 0);
-    lv_obj_set_style_text_color(pv_rem_lbl, lv_color_hex(text_primary), 0);
-    lv_obj_set_style_text_color(y_scale_max, lv_color_hex(text_sec), 0);
-    lv_obj_set_style_text_color(y_scale_mid, lv_color_hex(text_sec), 0);
-    lv_obj_set_style_text_color(y_scale_zero, lv_color_hex(text_sec), 0);
+    lv_obj_set_style_text_color(title_label, lv_color_hex(COL_WHITE), 0);   /* clock+date stay white in light theme */
+    /* PV graph block stays white in both themes (incl. light) */
+    lv_obj_set_style_text_color(graph_title, lv_color_hex(COL_WHITE), 0);
+    lv_obj_set_style_text_color(pv_day_lbl, lv_color_hex(COL_WHITE), 0);
+    lv_obj_set_style_text_color(pv_rem_lbl, lv_color_hex(COL_WHITE), 0);
+    lv_obj_set_style_text_color(y_scale_max, lv_color_hex(COL_WHITE), 0);
+    lv_obj_set_style_text_color(y_scale_mid, lv_color_hex(COL_WHITE), 0);
+    lv_obj_set_style_text_color(y_scale_zero, lv_color_hex(COL_WHITE), 0);
 
     lv_obj_set_style_text_color(pct_label, lv_color_hex(text_primary), 0);
     lv_obj_set_style_text_color(home_value, lv_color_hex(text_primary), 0);
@@ -1474,6 +1668,12 @@ static void apply_theme(void)
         lv_obj_set_style_bg_color(pills[i], lv_color_hex(pill_bg), 0);
         lv_obj_set_style_bg_opa(pills[i], LV_OPA_50, 0);
     }
+    lv_obj_set_style_bg_color(btn_light, lv_color_hex(pill_bg), 0);
+    lv_obj_set_style_bg_opa(btn_light, LV_OPA_50, 0);
+    lv_obj_set_style_bg_color(btn_home, lv_color_hex(pill_bg), 0);
+    lv_obj_set_style_bg_opa(btn_home, LV_OPA_50, 0);
+    lv_obj_set_style_text_color(btn_light_lbl, lv_color_hex(text_primary), 0);
+    lv_obj_set_style_text_color(btn_home_lbl, lv_color_hex(text_primary), 0);
 
     lv_obj_set_style_text_color(theme_btn_lbl, lv_color_hex(text_primary), 0);
     lv_label_set_text(theme_btn_lbl, dark ? "\uE518" : "\uE51C");
@@ -1482,6 +1682,9 @@ static void apply_theme(void)
     theme_overlay(home_power_overlay, dark);
     theme_overlay(inverter_overlay, dark);
     theme_overlay(wifi_overlay, dark);
+    theme_overlay(light_overlay, dark);
+    theme_overlay(house_overlay, dark);
+    lv_obj_set_style_text_color(lbl_lightov_power, lv_color_hex(COL_WHITE), 0);  /* white on the coloured power button */
 }
 
 static void theme_btn_cb(lv_event_t * e)
@@ -1494,6 +1697,28 @@ static void theme_btn_cb(lv_event_t * e)
 }
 
 /* ---- pv chart (ported from yaml update_pv_chart) ---- */
+/* tight "nice" ceiling for the Y axis: graph fills almost to the top */
+static float pv_nice_max(float v)
+{
+    if(v < 0.1f) return 0.1f;
+    float mag = powf(10.0f, floorf(log10f(v)));
+    float f = v / mag;
+    static const float steps[] = {1.0f, 1.2f, 1.5f, 2.0f, 2.5f, 3.0f, 4.0f, 5.0f, 6.0f, 8.0f, 10.0f};
+    float m = 10.0f;
+    for(size_t i = 0; i < sizeof steps / sizeof steps[0]; i++)
+        if(f <= steps[i] + 1e-4f) { m = steps[i]; break; }
+    return m * mag;
+}
+
+/* 0.5 / 0.45 / 1.25 / 2 / 10 — up to 2 decimals, trailing zeros trimmed */
+static void fmt_scale_v(char *b, size_t n, float v)
+{
+    snprintf(b, n, "%.2f", v);
+    char *e = b + strlen(b) - 1;
+    while(e > b && *e == '0') *e-- = 0;
+    if(e > b && *e == '.') *e = 0;
+}
+
 static void update_pv_chart(void)
 {
     int count = pv_count;
@@ -1502,12 +1727,15 @@ static void update_pv_chart(void)
 
     lv_canvas_fill_bg(pv_canvas, lv_color_hex(COL_BLACK), LV_OPA_TRANSP);
 
-    float max_val = 0.5f;
-    for (int i = 0; i < count; i++) if (pv_history[i] > max_val) max_val = pv_history[i];
+    /* dynamic Y axis: top = tight nice ceiling of the visible history max */
+    float raw_max = 0.0f;
+    for (int i = 0; i < count; i++) if (pv_history[i] > raw_max) raw_max = pv_history[i];
+    float max_val = pv_nice_max(raw_max);
 
-    lv_label_set_text_fmt(y_scale_max, "%.1f", max_val);
-    lv_label_set_text_fmt(y_scale_mid, "%.1f", max_val / 2.0f);
-    lv_label_set_text(y_scale_zero, "0.0");
+    char sb[16];
+    fmt_scale_v(sb, sizeof sb, max_val);       lv_label_set_text(y_scale_max, sb);
+    fmt_scale_v(sb, sizeof sb, max_val * 0.5f); lv_label_set_text(y_scale_mid, sb);
+    fmt_scale_v(sb, sizeof sb, 0.0f);          lv_label_set_text(y_scale_zero, sb);
 
     lv_layer_t layer;
     lv_canvas_init_layer(pv_canvas, &layer);
@@ -1595,6 +1823,24 @@ static int kyiv_hour(void)
     int hh;
     kyiv_hm(&hh, NULL);
     return hh;
+}
+
+/* Kyiv local weekday (0=Sun) and day of month, same EU DST rule as kyiv_hm */
+static void kyiv_date(int * wday, int * mday)
+{
+    time_t now = time(NULL);
+    struct tm t; gmtime_r(&now, &t);
+    int y = t.tm_year + 1900;
+    struct tm a, b;
+    memset(&a, 0, sizeof a); memset(&b, 0, sizeof b);
+    a.tm_year = y - 1900; a.tm_mon = 2; a.tm_mday = last_sunday_dom(y, 2); a.tm_hour = 1;
+    b.tm_year = y - 1900; b.tm_mon = 9; b.tm_mday = last_sunday_dom(y, 9); b.tm_hour = 1;
+    time_t ta = timegm(&a), tb = timegm(&b);
+    int off = 2 + ((now >= ta && now < tb) ? 1 : 0);
+    time_t kt = now + off * 3600;
+    struct tm k; gmtime_r(&kt, &k);
+    if(wday) *wday = k.tm_wday;
+    if(mday) *mday = k.tm_mday;
 }
 
 static int last_auto_dark = -1;
@@ -1734,7 +1980,7 @@ static void ui_update_values(void)
             lv_obj_set_style_text_color(status_label, lv_color_hex(COL_GREEN), 0);
         } else if(strstr(st.inv_priority, "PV-Utility-Battery") || strcmp(st.inv_priority, "SUB") == 0) {
             lv_label_set_text(status_label, "SUB");
-            lv_obj_set_style_text_color(status_label, lv_color_hex(COL_ORANGE), 0);
+            lv_obj_set_style_text_color(status_label, lv_color_hex(COL_BLUE), 0);
         } else {
             const char *m = st.inv_priority;
             if(strncmp(m, "PV-", 3) == 0) m += 3;
@@ -1819,6 +2065,8 @@ static void overlay_back_cb(lv_event_t * e)
     else if(ov == home_power_overlay && close_home_timer) lv_timer_pause(close_home_timer);
     else if(ov == inverter_overlay && close_inverter_timer) lv_timer_pause(close_inverter_timer);
     else if(ov == wifi_overlay && close_wifi_timer) lv_timer_pause(close_wifi_timer);
+    else if(ov == light_overlay && close_light_timer) lv_timer_pause(close_light_timer);
+    else if(ov == house_overlay && close_house_timer) lv_timer_pause(close_house_timer);
 }
 
 static void open_overlay(lv_obj_t * ov, lv_timer_t * t)
@@ -1832,6 +2080,81 @@ static void pill_home_cb(lv_event_t * e) { (void)e; ha_refresh_home(); ui_update
 static void pill_pv_cb(lv_event_t * e) { (void)e; ha_refresh_inv(); ui_update_inverter(); open_overlay(inverter_overlay, close_inverter_timer); }
 static void pill_batt_cb(lv_event_t * e) { (void)e; ha_refresh_bms(); ui_update_bms(); open_overlay(battery_overlay, close_battery_timer); }
 static void wifi_icon_cb(lv_event_t * e) { (void)e; ui_update_wifi(); open_overlay(wifi_overlay, close_wifi_timer); }
+
+/* ---- light.corridor control (brightness + colour temperature) ---- */
+static void ui_update_light(void)
+{
+    if(!lbl_light_state) return;
+    if(lv_light_on < 0) {
+        lv_label_set_text(lbl_light_state, "…");
+        lv_label_set_text(lbl_lightov_power, "…");
+        lv_label_set_text(lbl_lightov_bright, "Яскравість: --%");
+        lv_label_set_text(lbl_lightov_temp, "Тон: -- K");
+        return;
+    }
+    int pct = lv_light_on ? (lv_light_bri * 100 + 127) / 255 : 0;
+    if(lv_light_on && pct < 1) pct = 1;
+    if(pct > 100) pct = 100;
+    lv_label_set_text(lbl_light_state, lv_light_on ? "Увімкнено" : "Вимкнено");
+    lv_obj_set_style_text_color(lbl_light_state, lv_color_hex(lv_light_on ? COL_GREEN : COL_GRAY_TEXT), 0);
+    lv_label_set_text(lbl_lightov_power, lv_light_on ? "Вимкнути" : "Увімкнути");
+    lv_obj_set_style_bg_color(lightov_power_btn, lv_color_hex(lv_light_on ? COL_GREEN : COL_GRAY_TEXT), 0);
+    lv_obj_set_style_text_color(lbl_lightov_power, lv_color_hex(COL_WHITE), 0);
+    if(!lv_obj_has_state(sl_light_bright, LV_STATE_PRESSED)) {
+        lv_label_set_text_fmt(lbl_lightov_bright, "Яскравість: %d%%", pct);
+        lv_slider_set_value(sl_light_bright, pct, LV_ANIM_OFF);
+    }
+    if(lv_light_k > 0 && sl_light_temp) {
+        if(lv_light_kmin >= 1000 && lv_light_kmax > lv_light_kmin)
+            lv_slider_set_range(sl_light_temp, lv_light_kmin, lv_light_kmax);
+        if(!lv_obj_has_state(sl_light_temp, LV_STATE_PRESSED)) {
+            lv_slider_set_value(sl_light_temp, lv_light_k, LV_ANIM_OFF);
+            lv_label_set_text_fmt(lbl_lightov_temp, "Тон: %d K", lv_light_k);
+        }
+    }
+}
+
+static void light_service(const char * svc, const char * extra_json)
+{
+    if(!ha_enabled) { if(lbl_lightov_err) lv_label_set_text(lbl_lightov_err, "HA не налаштована"); return; }
+    char body[256], path[96];
+    if(extra_json && extra_json[0]) snprintf(body, sizeof body, "{\"entity_id\":\"light.corridor\",%s}", extra_json);
+    else snprintf(body, sizeof body, "{\"entity_id\":\"light.corridor\"}");
+    snprintf(path, sizeof path, "/api/services/light/%s", svc);
+    bool ok = http_post(path, body, NULL, 0);
+    if(lbl_lightov_err) lv_label_set_text(lbl_lightov_err, ok ? "" : "Не вдалося надіслати команду в HA");
+    ha_refresh_light();
+    ui_update_light();
+}
+
+static void light_power_cb(lv_event_t * e) { (void)e; light_service("toggle", ""); }
+
+static void light_bright_cb(lv_event_t * e)
+{
+    lv_event_code_t c = lv_event_get_code(e);
+    int pct = (int)lv_slider_get_value(sl_light_bright);
+    if(c == LV_EVENT_VALUE_CHANGED) {
+        lv_label_set_text_fmt(lbl_lightov_bright, "Яскравість: %d%%", pct);
+    } else if(c == LV_EVENT_RELEASED) {
+        if(pct <= 0) light_service("turn_off", "");
+        else { char ex[48]; snprintf(ex, sizeof ex, "\"brightness_pct\":%d", pct); light_service("turn_on", ex); }
+    }
+}
+
+static void light_temp_cb(lv_event_t * e)
+{
+    lv_event_code_t c = lv_event_get_code(e);
+    int k = (int)lv_slider_get_value(sl_light_temp);
+    if(c == LV_EVENT_VALUE_CHANGED) {
+        lv_label_set_text_fmt(lbl_lightov_temp, "Тон: %d K", k);
+    } else if(c == LV_EVENT_RELEASED) {
+        char ex[48]; snprintf(ex, sizeof ex, "\"color_temp_kelvin\":%d", k);
+        light_service("turn_on", ex);
+    }
+}
+
+static void btn_light_cb(lv_event_t * e) { (void)e; ha_refresh_light(); ui_update_light(); open_overlay(light_overlay, close_light_timer); }
+static void btn_home_cb(lv_event_t * e) { (void)e; open_overlay(house_overlay, close_house_timer); }
 
 static lv_obj_t * ov_card(lv_obj_t * parent, int x, int y, int w, int h)
 {
@@ -2104,7 +2427,7 @@ static void build_overlays(lv_obj_t * scr)
     /* ===== BMS ===== */
     battery_overlay = make_overlay(scr, "Статистика BMS", &bms_back_btn_lbl, &lbl_bms_title);
 
-    ov_card_cap = ov_card(battery_overlay, 8, 92, 464, 192);
+    ov_card_cap = ov_card(battery_overlay, 8, 108, 464, 192);
     arc_bms_rem = lv_arc_create(ov_card_cap);
     lv_obj_set_size(arc_bms_rem, 156, 156);
     lv_obj_align(arc_bms_rem, LV_ALIGN_CENTER, 0, -4);
@@ -2121,25 +2444,25 @@ static void build_overlays(lv_obj_t * scr)
     lbl_bms_ah_unit = mk_label(arc_bms_rem, f_small, COL_WHITE, "А/г");
     lv_obj_align(lbl_bms_ah_unit, LV_ALIGN_CENTER, 0, 24);
 
-    ov_card_p1 = ov_card(battery_overlay, 8, 292, 224, 124);
+    ov_card_p1 = ov_card(battery_overlay, 8, 316, 224, 124);
     lbl_bms_volts = mk_label(ov_card_p1, f_small, COL_WHITE, "Напруга: -- В");
     lv_obj_set_pos(lbl_bms_volts, 8, 14);
     lbl_bms_cycles = mk_label(ov_card_p1, f_small, COL_WHITE, "Цикли: --");
     lv_obj_set_pos(lbl_bms_cycles, 8, 78);
 
-    ov_card_p2 = ov_card(battery_overlay, 248, 292, 224, 124);
+    ov_card_p2 = ov_card(battery_overlay, 248, 316, 224, 124);
     lbl_bms_max_cell = mk_label(ov_card_p2, f_small, COL_WHITE, "Макс: -- В");
     lv_obj_set_pos(lbl_bms_max_cell, 8, 14);
     lbl_bms_min_cell = mk_label(ov_card_p2, f_small, COL_WHITE, "Мін: -- В");
     lv_obj_set_pos(lbl_bms_min_cell, 8, 78);
 
-    ov_card_p3 = ov_card(battery_overlay, 8, 424, 464, 108);
+    ov_card_p3 = ov_card(battery_overlay, 8, 456, 464, 108);
     lbl_bms_avg_cell = mk_label(ov_card_p3, f_small, COL_WHITE, "Серед.: -- В");
     lv_obj_set_pos(lbl_bms_avg_cell, 8, 30);
     lbl_bms_delta = mk_label(ov_card_p3, f_small, COL_WHITE, "Дельта: -- В");
     lv_obj_set_pos(lbl_bms_delta, 232, 30);
 
-    ov_card_status = ov_card(battery_overlay, 8, 540, 464, 132);
+    ov_card_status = ov_card(battery_overlay, 8, 580, 464, 132);
     lbl_bms_prot = mk_label(ov_card_status, f_small, COL_WHITE, "BMS: --");
     lv_obj_set_pos(lbl_bms_prot, 8, 16);
     lv_obj_set_width(lbl_bms_prot, 448);
@@ -2150,7 +2473,7 @@ static void build_overlays(lv_obj_t * scr)
     /* ===== HOME POWER ===== */
     home_power_overlay = make_overlay(scr, "Електрика", &home_back_btn_lbl, &lbl_home_title);
 
-    ov_card_h_p1 = ov_card(home_power_overlay, 8, 88, 464, 116);
+    ov_card_h_p1 = ov_card(home_power_overlay, 8, 108, 464, 116);
     lv_obj_t * l1 = mk_label(ov_card_h_p1, f_small, COL_WHITE, "Загальний вхід");
     lv_obj_set_pos(l1, 8, 4);
     arc_gr2pw = mk_arc(ov_card_h_p1, 8, 36, 72, COL_GREEN);
@@ -2177,7 +2500,7 @@ static void build_overlays(lv_obj_t * scr)
     lv_obj_set_style_text_align(lbl_inv220_unavail, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_add_flag(lbl_inv220_unavail, LV_OBJ_FLAG_HIDDEN);
 
-    ov_card_h_p2 = ov_card(home_power_overlay, 8, 212, 464, 236);
+    ov_card_h_p2 = ov_card(home_power_overlay, 8, 240, 464, 236);
     lv_obj_t * l3 = mk_label(ov_card_h_p2, f_small, COL_WHITE, "Вхідна напруга");
     lv_obj_set_pos(l3, 8, 4);
     arc_gr2pw_volt = mk_arc(ov_card_h_p2, 8, 40, 80, COL_ORANGE);
@@ -2197,7 +2520,7 @@ static void build_overlays(lv_obj_t * scr)
     lbl_monthly_en = mk_label(ov_card_h_p2, f_small, COL_WHITE, "Спожито за місяць: -- кВ.год");
     lv_obj_set_pos(lbl_monthly_en, 16, 192);
 
-    ov_card_h_p3 = ov_card(home_power_overlay, 8, 456, 464, 224);
+    ov_card_h_p3 = ov_card(home_power_overlay, 8, 492, 464, 224);
     lbl_forecast_title = mk_label(ov_card_h_p3, f_label, COL_WHITE, "Прогноз споживання (кВ.год)");
     lv_obj_set_pos(lbl_forecast_title, 0, 8);
     lv_obj_set_width(lbl_forecast_title, 464);
@@ -2218,7 +2541,7 @@ static void build_overlays(lv_obj_t * scr)
     /* ===== INVERTER ===== */
     inverter_overlay = make_overlay(scr, "Інвертор", &inverter_back_btn_lbl, &lbl_inverter_title);
 
-    ov_card_inv_status = ov_card(inverter_overlay, 8, 92, 464, 200);
+    ov_card_inv_status = ov_card(inverter_overlay, 8, 108, 464, 200);
     lv_obj_t * s1 = mk_label(ov_card_inv_status, f_label, COL_WHITE, "Режим:");
     lv_obj_set_pos(s1, 8, 8);
     lbl_inv_site_mode = mk_label(ov_card_inv_status, f_small, COL_WHITE, "--");
@@ -2230,7 +2553,7 @@ static void build_overlays(lv_obj_t * scr)
     lv_obj_set_pos(lbl_inv_power_flow, 8, 136);
     lv_obj_set_width(lbl_inv_power_flow, 448);
 
-    ov_card_inv_warn = ov_card(inverter_overlay, 8, 300, 464, 112);
+    ov_card_inv_warn = ov_card(inverter_overlay, 8, 324, 464, 112);
     lbl_inv_warning_icon = mk_label(ov_card_inv_warn, f_icons_large, COL_GREEN, "\uE5CA");
     lv_obj_set_pos(lbl_inv_warning_icon, 4, 24);
     lv_obj_set_width(lbl_inv_warning_icon, 80);
@@ -2242,7 +2565,7 @@ static void build_overlays(lv_obj_t * scr)
     lv_obj_set_pos(lbl_inv_warning_details, 88, 62);
     lv_obj_set_width(lbl_inv_warning_details, 360);
 
-    ov_card_inv_pv = ov_card(inverter_overlay, 8, 420, 464, 128);
+    ov_card_inv_pv = ov_card(inverter_overlay, 8, 452, 464, 128);
     lbl_inv_pv1_power = mk_label(ov_card_inv_pv, f_small, COL_WHITE, "PV1: -- Вт");
     lv_obj_set_pos(lbl_inv_pv1_power, 12, 14);
     lv_obj_set_width(lbl_inv_pv1_power, 220);
@@ -2256,7 +2579,7 @@ static void build_overlays(lv_obj_t * scr)
     lv_obj_set_pos(lbl_inv_pv2_voltage, 236, 74);
     lv_obj_set_width(lbl_inv_pv2_voltage, 220);
 
-    ov_card_inv_gen = ov_card(inverter_overlay, 8, 556, 464, 128);
+    ov_card_inv_gen = ov_card(inverter_overlay, 8, 596, 464, 128);
     lv_obj_t * g1 = mk_label(ov_card_inv_gen, f_small, COL_WHITE, "Всього за день:");
     lv_obj_set_pos(g1, 12, 14);
     lbl_inv_pv_gen_day = mk_label(ov_card_inv_gen, f_small, COL_WHITE, "-- кВт·год");
@@ -2276,13 +2599,13 @@ static void build_overlays(lv_obj_t * scr)
     /* ===== WIFI ===== */
     wifi_overlay = make_overlay(scr, "Wi-Fi", &wifi_back_btn_lbl, &lbl_wifi_title);
 
-    lv_obj_t * cw1 = ov_card(wifi_overlay, 8, 92, 464, 140);
+    lv_obj_t * cw1 = ov_card(wifi_overlay, 8, 108, 464, 140);
     lbl_wifi_ssid = mk_label(cw1, f_value, COL_WHITE, "—");
     lv_obj_set_pos(lbl_wifi_ssid, 16, 14);
     lbl_wifi_state = mk_label(cw1, f_small, COL_GRAY_TEXT, "…");
     lv_obj_set_pos(lbl_wifi_state, 16, 76);
 
-    lv_obj_t * cw2 = ov_card(wifi_overlay, 8, 240, 464, 320);
+    lv_obj_t * cw2 = ov_card(wifi_overlay, 8, 264, 464, 320);
     lbl_wifi_ip = mk_label(cw2, f_small, COL_WHITE, "IP: —");
     lv_obj_set_pos(lbl_wifi_ip, 12, 16);
     lbl_wifi_gw = mk_label(cw2, f_small, COL_WHITE, "Шлюз: —");
@@ -2294,16 +2617,106 @@ static void build_overlays(lv_obj_t * scr)
     lbl_wifi_mac = mk_label(cw2, f_small, COL_WHITE, "MAC: —");
     lv_obj_set_pos(lbl_wifi_mac, 12, 272);
 
-    lv_obj_t * cw3 = ov_card(wifi_overlay, 8, 568, 464, 132);
+    lv_obj_t * cw3 = ov_card(wifi_overlay, 8, 600, 464, 132);
     lv_obj_t * wh1 = mk_label(cw3, f_small, COL_GRAY_TEXT, "Змінити мережу / пароль:");
     lv_obj_set_pos(wh1, 12, 14);
     lv_obj_t * wh2 = mk_label(cw3, f_small, COL_WHITE, "http://192.168.5.140:8080");
     lv_obj_set_pos(wh2, 12, 78);
 
+    /* ===== СВІТЛО (light.corridor) ===== */
+    light_overlay = make_overlay(scr, "Світло", &lightov_back_btn_lbl, &lbl_lightov_title);
+
+    lv_obj_t * cl1 = ov_card(light_overlay, 8, 108, 464, 120);
+    lv_obj_t * lname = mk_label(cl1, f_value, COL_WHITE, "Коридор");
+    lv_obj_set_pos(lname, 16, 14);
+    lbl_light_state = mk_label(cl1, f_small, COL_GRAY_TEXT, "…");
+    lv_obj_set_pos(lbl_light_state, 16, 66);
+
+    lightov_power_btn = lv_obj_create(light_overlay);
+    lv_obj_set_pos(lightov_power_btn, 8, 244);
+    lv_obj_set_size(lightov_power_btn, 464, 88);
+    lv_obj_set_style_radius(lightov_power_btn, 24, 0);
+    lv_obj_set_style_border_width(lightov_power_btn, 0, 0);
+    lv_obj_set_style_shadow_width(lightov_power_btn, 0, 0);
+    lv_obj_set_style_bg_color(lightov_power_btn, lv_color_hex(COL_GREEN), 0);
+    lv_obj_set_style_bg_opa(lightov_power_btn, LV_OPA_COVER, 0);
+    lv_obj_set_style_pad_all(lightov_power_btn, 0, 0);
+    lv_obj_remove_flag(lightov_power_btn, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(lightov_power_btn, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(lightov_power_btn, light_power_cb, LV_EVENT_CLICKED, NULL);
+    lbl_lightov_power = mk_label(lightov_power_btn, f_label, COL_WHITE, "…");
+    lv_obj_center(lbl_lightov_power);
+
+    lv_obj_t * cl2 = ov_card(light_overlay, 8, 348, 464, 176);
+    lbl_lightov_bright = mk_label(cl2, f_small, COL_WHITE, "Яскравість: --%");
+    lv_obj_set_pos(lbl_lightov_bright, 16, 14);
+    sl_light_bright = lv_slider_create(cl2);
+    lv_obj_set_pos(sl_light_bright, 24, 100);
+    lv_obj_set_size(sl_light_bright, 416, 16);
+    lv_slider_set_range(sl_light_bright, 0, 100);
+    lv_obj_set_style_bg_color(sl_light_bright, lv_color_hex(COL_GRAY_BORDER), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(sl_light_bright, LV_OPA_COVER, LV_PART_MAIN);
+    lv_obj_set_style_bg_color(sl_light_bright, lv_color_hex(COL_ORANGE), LV_PART_INDICATOR);
+    lv_obj_set_style_bg_opa(sl_light_bright, LV_OPA_COVER, LV_PART_INDICATOR);
+    lv_obj_set_style_bg_color(sl_light_bright, lv_color_hex(COL_ORANGE), LV_PART_KNOB);
+    lv_obj_set_ext_click_area(sl_light_bright, 18);
+    lv_obj_add_event_cb(sl_light_bright, light_bright_cb, LV_EVENT_VALUE_CHANGED, NULL);
+    lv_obj_add_event_cb(sl_light_bright, light_bright_cb, LV_EVENT_RELEASED, NULL);
+
+    lv_obj_t * cl3 = ov_card(light_overlay, 8, 540, 464, 176);
+    lbl_lightov_temp = mk_label(cl3, f_small, COL_WHITE, "Тон: -- K");
+    lv_obj_set_pos(lbl_lightov_temp, 16, 14);
+    sl_light_temp = lv_slider_create(cl3);
+    lv_obj_set_pos(sl_light_temp, 24, 104);
+    lv_obj_set_size(sl_light_temp, 416, 16);
+    lv_slider_set_range(sl_light_temp, 2000, 6500);
+    lv_obj_set_style_bg_color(sl_light_temp, lv_color_hex(COL_GRAY_BORDER), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(sl_light_temp, LV_OPA_COVER, LV_PART_MAIN);
+    lv_obj_set_style_bg_color(sl_light_temp, lv_color_hex(COL_BLUE), LV_PART_INDICATOR);
+    lv_obj_set_style_bg_opa(sl_light_temp, LV_OPA_COVER, LV_PART_INDICATOR);
+    lv_obj_set_style_bg_color(sl_light_temp, lv_color_hex(COL_BLUE), LV_PART_KNOB);
+    lv_obj_set_ext_click_area(sl_light_temp, 18);
+    lv_obj_add_event_cb(sl_light_temp, light_temp_cb, LV_EVENT_VALUE_CHANGED, NULL);
+    lv_obj_add_event_cb(sl_light_temp, light_temp_cb, LV_EVENT_RELEASED, NULL);
+    lv_obj_t * th1 = mk_label(cl3, f_small_mode, COL_GRAY_TEXT, "тепле");
+    lv_obj_set_pos(th1, 24, 140);
+    lv_obj_t * th2 = mk_label(cl3, f_small_mode, COL_GRAY_TEXT, "холодне");
+    lv_obj_align(th2, LV_ALIGN_TOP_RIGHT, -24, 140);
+
+    lbl_lightov_err = mk_label(light_overlay, f_small_mode, COL_GRAY_TEXT, "");
+    lv_obj_set_pos(lbl_lightov_err, 8, 732);
+    lv_obj_set_width(lbl_lightov_err, 464);
+    lv_obj_set_style_text_align(lbl_lightov_err, LV_TEXT_ALIGN_CENTER, 0);
+
+    /* ===== ДІМ (placeholder window) ===== */
+    house_overlay = make_overlay(scr, "Дім", &house_back_btn_lbl, &lbl_house_title);
+
+    lv_obj_t * ch1 = ov_card(house_overlay, 8, 108, 464, 120);
+    lv_obj_t * hname = mk_label(ch1, f_value, COL_WHITE, "Дім");
+    lv_obj_set_pos(hname, 16, 14);
+    lv_obj_t * hsub = mk_label(ch1, f_small, COL_GRAY_TEXT, "Майбутні пристрої дому");
+    lv_obj_set_pos(hsub, 16, 66);
+
+    house_stub_btn = lv_obj_create(house_overlay);
+    lv_obj_set_pos(house_stub_btn, 8, 244);
+    lv_obj_set_size(house_stub_btn, 464, 88);
+    lv_obj_set_style_radius(house_stub_btn, 24, 0);
+    lv_obj_set_style_border_width(house_stub_btn, 0, 0);
+    lv_obj_set_style_shadow_width(house_stub_btn, 0, 0);
+    lv_obj_set_style_bg_color(house_stub_btn, lv_color_hex(COL_PILL_BG_D), 0);
+    lv_obj_set_style_bg_opa(house_stub_btn, LV_OPA_50, 0);
+    lv_obj_set_style_pad_all(house_stub_btn, 0, 0);
+    lv_obj_remove_flag(house_stub_btn, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(house_stub_btn, LV_OBJ_FLAG_CLICKABLE);
+    house_stub_lbl = mk_label(house_stub_btn, f_label, COL_WHITE, "Заглушка");
+    lv_obj_center(house_stub_lbl);
+
     /* ===== main-screen hooks ===== */    lv_obj_add_event_cb(battery_card, battery_card_cb, LV_EVENT_CLICKED, NULL);
     lv_obj_add_event_cb(pill_home, pill_home_cb, LV_EVENT_CLICKED, NULL);
     lv_obj_add_event_cb(pill_pv, pill_pv_cb, LV_EVENT_CLICKED, NULL);
     lv_obj_add_event_cb(pill_batt, pill_batt_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_add_event_cb(btn_light, btn_light_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_add_event_cb(btn_home, btn_home_cb, LV_EVENT_CLICKED, NULL);
 
     close_battery_timer = lv_timer_create(close_timer_cb, 30000, battery_overlay);
     lv_timer_pause(close_battery_timer);
@@ -2313,6 +2726,10 @@ static void build_overlays(lv_obj_t * scr)
     lv_timer_pause(close_inverter_timer);
     close_wifi_timer = lv_timer_create(close_timer_cb, 30000, wifi_overlay);
     lv_timer_pause(close_wifi_timer);
+    close_light_timer = lv_timer_create(close_timer_cb, 30000, light_overlay);
+    lv_timer_pause(close_light_timer);
+    close_house_timer = lv_timer_create(close_timer_cb, 30000, house_overlay);
+    lv_timer_pause(close_house_timer);
 }
 
 /* ---- build UI ---- */
@@ -2322,19 +2739,29 @@ static void build_ui(void)
     lv_obj_set_style_bg_color(scr, lv_color_hex(COL_BLACK), 0);
     lv_obj_set_style_bg_opa(scr, LV_OPA_COVER, 0);
 
-    title_label = mk_label(scr, f_title, COL_WHITE, "--:--");   /* live clock (Kyiv), replaces the title */
-    lv_obj_align(title_label, LV_ALIGN_TOP_LEFT, 16, 10);
+    /* theme toggle — in the header row, before the clock */
+    theme_btn = lv_obj_create(scr);
+    lv_obj_set_pos(theme_btn, 6, 2);
+    lv_obj_set_size(theme_btn, 56, 56);
+    lv_obj_set_style_bg_opa(theme_btn, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(theme_btn, 0, 0);
+    lv_obj_set_style_shadow_width(theme_btn, 0, 0);
+    lv_obj_set_style_pad_all(theme_btn, 0, 0);
+    lv_obj_remove_flag(theme_btn, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(theme_btn, LV_OBJ_FLAG_CLICKABLE);
+    theme_btn_lbl = mk_label(theme_btn, f_icons, COL_WHITE, "\uE51C");
+    lv_obj_center(theme_btn_lbl);
+    lv_obj_add_event_cb(theme_btn, theme_btn_cb, LV_EVENT_CLICKED, NULL);
 
-    lbl_main_warning_icon = mk_label(scr, f_icons, COL_GREEN, "\uE5CA");
-    lv_obj_align(lbl_main_warning_icon, LV_ALIGN_TOP_RIGHT, -70, 8);
+    title_label = mk_label(scr, f_title, COL_WHITE, "--:--");   /* live clock (Kyiv), replaces the title */
+    lv_obj_align(title_label, LV_ALIGN_TOP_LEFT, 72, 10);
+
+    /* header right: only wifi now (inverter mode moved into the PV pill) */
     lbl_wifi_icon = mk_label(scr, f_icons, COL_GRAY_TEXT, "\uE648");
-    lv_obj_align(lbl_wifi_icon, LV_ALIGN_TOP_RIGHT, -112, 8);
+    lv_obj_align(lbl_wifi_icon, LV_ALIGN_TOP_RIGHT, -16, 8);
     lv_obj_add_flag(lbl_wifi_icon, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_set_ext_click_area(lbl_wifi_icon, 14);
     lv_obj_add_event_cb(lbl_wifi_icon, wifi_icon_cb, LV_EVENT_CLICKED, NULL);
-
-    status_label = mk_label(scr, f_small_mode, COL_GRAY_TEXT, "● режим");
-    lv_obj_align(status_label, LV_ALIGN_TOP_RIGHT, -16, 18);
 
     /* battery card */
     battery_card = lv_obj_create(scr);
@@ -2414,48 +2841,78 @@ static void build_ui(void)
         *P[i].pill = pill; *P[i].arc = arc; *P[i].icon_lbl = icon; *P[i].value = val;
     }
 
+    /* inverter mode (SBU/SUB): inside the PV pill, centered under the generation value, small font */
+    status_label = mk_label(pill_pv, f_state, COL_GRAY_TEXT, "--");
+    lv_obj_set_width(status_label, 152);
+    lv_obj_set_style_text_align(status_label, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_pos(status_label, 0, 107);
+
+    /* warning icon: bottom-right corner of the PV (middle) pill (small so long values don't collide) */
+    lbl_main_warning_icon = mk_label(pill_pv, f_icons_small, COL_GREEN, "\uE5CA");
+    lv_obj_align(lbl_main_warning_icon, LV_ALIGN_BOTTOM_RIGHT, -4, -4);
+
     /* graph */
-    pv_day_lbl = mk_label(scr, f_small, COL_WHITE, "Сьогодні: -- кВт·г");
-    lv_obj_set_pos(pv_day_lbl, 16, 436);
-
-    pv_rem_lbl = mk_label(scr, f_small, COL_WHITE, "Залишок: -- кВт·г");
-    lv_obj_align(pv_rem_lbl, LV_ALIGN_TOP_RIGHT, -16, 474);
-
     graph_title = mk_label(scr, f_label, COL_WHITE, "Генерація PV");
-    lv_obj_set_pos(graph_title, 16, 470);
+    lv_obj_set_pos(graph_title, 16, 424);
 
-    y_scale_max = mk_label(scr, f_small, COL_WHITE, "3.0");
-    lv_obj_set_pos(y_scale_max, 8, 540);
+    pv_day_lbl = mk_label(scr, f_small_mode, COL_WHITE, "Сьогодні: -- кВт·г");
+    lv_obj_set_pos(pv_day_lbl, 16, 462);
+
+    pv_rem_lbl = mk_label(scr, f_small_mode, COL_WHITE, "Залишок: -- кВт·г");
+    lv_obj_align(pv_rem_lbl, LV_ALIGN_TOP_RIGHT, -16, 462);
+
+    y_scale_max = mk_label(scr, f_small_mode, COL_WHITE, "3.0");
+    lv_obj_set_pos(y_scale_max, 8, 494);
     lv_obj_set_width(y_scale_max, 56);
     lv_obj_set_style_text_align(y_scale_max, LV_TEXT_ALIGN_RIGHT, 0);
 
-    y_scale_mid = mk_label(scr, f_small, COL_WHITE, "1.5");
-    lv_obj_set_pos(y_scale_mid, 8, 620);
+    y_scale_mid = mk_label(scr, f_small_mode, COL_WHITE, "1.5");
+    lv_obj_set_pos(y_scale_mid, 8, 592);
     lv_obj_set_width(y_scale_mid, 56);
     lv_obj_set_style_text_align(y_scale_mid, LV_TEXT_ALIGN_RIGHT, 0);
 
-    y_scale_zero = mk_label(scr, f_small, COL_WHITE, "0.0");
-    lv_obj_set_pos(y_scale_zero, 8, 700);
+    y_scale_zero = mk_label(scr, f_small_mode, COL_WHITE, "0.0");
+    lv_obj_set_pos(y_scale_zero, 8, 692);
     lv_obj_set_width(y_scale_zero, 56);
     lv_obj_set_style_text_align(y_scale_zero, LV_TEXT_ALIGN_RIGHT, 0);
 
     pv_canvas = lv_canvas_create(scr);
-    lv_obj_set_pos(pv_canvas, 80, 540);
+    lv_obj_set_pos(pv_canvas, 80, 492);
     lv_canvas_set_buffer(pv_canvas, canvas_buf, CANVAS_W, CANVAS_H, LV_COLOR_FORMAT_ARGB8888);
 
-    /* theme button */
-    theme_btn = lv_obj_create(scr);
-    lv_obj_set_pos(theme_btn, 392, 780);
-    lv_obj_set_size(theme_btn, 72, 56);
-    lv_obj_set_style_bg_opa(theme_btn, LV_OPA_TRANSP, 0);
-    lv_obj_set_style_border_width(theme_btn, 0, 0);
-    lv_obj_set_style_shadow_width(theme_btn, 0, 0);
-    lv_obj_set_style_pad_all(theme_btn, 0, 0);
-    lv_obj_remove_flag(theme_btn, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_add_flag(theme_btn, LV_OBJ_FLAG_CLICKABLE);
-    theme_btn_lbl = mk_label(theme_btn, f_icons, COL_WHITE, "\uE51C");
-    lv_obj_center(theme_btn_lbl);
-    lv_obj_add_event_cb(theme_btn, theme_btn_cb, LV_EVENT_CLICKED, NULL);
+    /* action buttons under the graph: Світло / Дім (same translucent pill style as the top cards) */
+    btn_light = lv_obj_create(scr);
+    lv_obj_set_pos(btn_light, 16, 730);
+    lv_obj_set_size(btn_light, 208, 108);
+    lv_obj_set_style_radius(btn_light, 24, 0);
+    lv_obj_set_style_border_width(btn_light, 0, 0);
+    lv_obj_set_style_shadow_width(btn_light, 0, 0);
+    lv_obj_set_style_bg_color(btn_light, lv_color_hex(COL_PILL_BG_D), 0);
+    lv_obj_set_style_bg_opa(btn_light, LV_OPA_50, 0);
+    lv_obj_set_style_pad_all(btn_light, 0, 0);
+    lv_obj_remove_flag(btn_light, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(btn_light, LV_OBJ_FLAG_CLICKABLE);
+    btn_light_icon = mk_label(btn_light, f_icons_large, COL_ORANGE, "\uE0F0");
+    lv_obj_align(btn_light_icon, LV_ALIGN_TOP_MID, 0, 10);
+    btn_light_lbl = mk_label(btn_light, f_label, COL_WHITE, "Світло");
+    lv_obj_align(btn_light_lbl, LV_ALIGN_TOP_MID, 0, 62);
+
+    btn_home = lv_obj_create(scr);
+    lv_obj_set_pos(btn_home, 256, 730);
+    lv_obj_set_size(btn_home, 208, 108);
+    lv_obj_set_style_radius(btn_home, 24, 0);
+    lv_obj_set_style_border_width(btn_home, 0, 0);
+    lv_obj_set_style_shadow_width(btn_home, 0, 0);
+    lv_obj_set_style_bg_color(btn_home, lv_color_hex(COL_PILL_BG_D), 0);
+    lv_obj_set_style_bg_opa(btn_home, LV_OPA_50, 0);
+    lv_obj_set_style_pad_all(btn_home, 0, 0);
+    lv_obj_remove_flag(btn_home, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(btn_home, LV_OBJ_FLAG_CLICKABLE);
+    btn_home_icon = mk_label(btn_home, f_icons_large, COL_GREEN, "\uE88A");
+    lv_obj_align(btn_home_icon, LV_ALIGN_TOP_MID, 0, 10);
+    btn_home_lbl = mk_label(btn_home, f_label, COL_WHITE, "Дім");
+    lv_obj_align(btn_home_lbl, LV_ALIGN_TOP_MID, 0, 62);
+
 
     build_overlays(scr);
 
@@ -2477,6 +2934,31 @@ static void build_ui(void)
     lv_obj_set_style_text_color(ss_clock, lv_color_hex(COL_WHITE), 0);
     lv_label_set_text(ss_clock, "--:--");
     lv_obj_center(ss_clock);
+
+    /* weather at the bottom of the screensaver: icon + temperature + condition */
+    ss_weather_row = lv_obj_create(ss_ov);
+    lv_obj_remove_style_all(ss_weather_row);
+    lv_obj_set_size(ss_weather_row, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(ss_weather_row, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(ss_weather_row, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_column(ss_weather_row, 14, 0);
+    lv_obj_align(ss_weather_row, LV_ALIGN_BOTTOM_MID, 0, -84);
+    lv_obj_remove_flag(ss_weather_row, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_remove_flag(ss_weather_row, LV_OBJ_FLAG_CLICKABLE);
+    ss_weather_icon = lv_label_create(ss_weather_row);
+    lv_obj_set_style_text_font(ss_weather_icon, f_icons_large, 0);
+    lv_obj_set_style_text_color(ss_weather_icon, lv_color_hex(COL_WHITE), 0);
+    lv_label_set_text(ss_weather_icon, "\uE2BD");
+    ss_weather_temp = lv_label_create(ss_weather_row);
+    lv_obj_set_style_text_font(ss_weather_temp, f_title, 0);
+    lv_obj_set_style_text_color(ss_weather_temp, lv_color_hex(COL_WHITE), 0);
+    lv_label_set_text(ss_weather_temp, "");
+    ss_weather_cond = lv_label_create(ss_weather_row);
+    lv_obj_set_style_text_font(ss_weather_cond, f_small, 0);
+    lv_obj_set_style_text_color(ss_weather_cond, lv_color_hex(COL_GRAY_BORDER), 0);
+    lv_label_set_text(ss_weather_cond, "");
+    lv_obj_add_flag(ss_weather_row, LV_OBJ_FLAG_HIDDEN);
+
     lv_obj_add_flag(ss_ov, LV_OBJ_FLAG_HIDDEN);
 }
 
@@ -2576,7 +3058,7 @@ static void sensor_timer_cb(lv_timer_t * t)
     lv_indev_t * ind = lv_indev_get_next(NULL);
     int touch = (ind && lv_indev_get_state(ind) == LV_INDEV_STATE_PRESSED) ? 1 : 0;
     if(touch) last_activity = now;
-    if(overlay_visible(battery_overlay) || overlay_visible(home_power_overlay) || overlay_visible(inverter_overlay) || overlay_visible(wifi_overlay)) last_activity = now;
+    if(overlay_visible(battery_overlay) || overlay_visible(home_power_overlay) || overlay_visible(inverter_overlay) || overlay_visible(wifi_overlay) || overlay_visible(light_overlay) || overlay_visible(house_overlay)) last_activity = now;
     if(pres) last_activity = now;
 
     /* sleep state machine */
@@ -2605,16 +3087,26 @@ static void sensor_timer_cb(lv_timer_t * t)
     /* auto brightness while awake: only set the target, the 25 ms ramp smooths it */
     if(!screen_sleeping && settings[S_AUTO_BRIGHT].val) backlight_go(auto_brightness_target());
 
-    /* header clock */
+    /* header clock + date: "16:16, ср, 23" (Kyiv) */
     {
-        static char last_clock[8] = "";
-        char cbuf[8];
-        if(time_known) { int hh, mm; kyiv_hm(&hh, &mm); snprintf(cbuf, sizeof cbuf, "%02d:%02d", hh, mm); }
-        else snprintf(cbuf, sizeof cbuf, "--:--");
+        static char last_clock[32] = "";
+        static char last_hhmm[8] = "";
+        char cbuf[32], tbuf[8];
+        if(time_known) {
+            int hh, mm, wd, md;
+            kyiv_hm(&hh, &mm);
+            kyiv_date(&wd, &md);
+            static const char * WD[7] = {"нд", "пн", "вт", "ср", "чт", "пт", "сб"};
+            snprintf(tbuf, sizeof tbuf, "%02d:%02d", hh, mm);
+            snprintf(cbuf, sizeof cbuf, "%s \u2022 %s, %d", tbuf, WD[(wd % 7 + 7) % 7], md);
+        } else { strcpy(cbuf, "--:--"); strcpy(tbuf, "--:--"); }
         if(strcmp(cbuf, last_clock) != 0) {
             strcpy(last_clock, cbuf);
             lv_label_set_text(title_label, cbuf);
-            if(ss_clock) lv_label_set_text(ss_clock, cbuf);
+        }
+        if(strcmp(tbuf, last_hhmm) != 0) {
+            strcpy(last_hhmm, tbuf);
+            if(ss_clock) lv_label_set_text(ss_clock, tbuf);
         }
     }
 
@@ -2641,6 +3133,8 @@ int main(int argc, char ** argv)
     f_pct        = load_font("Inter-SemiBold.ttf", 76, 24);
     f_title      = load_font("Inter-SemiBold.ttf", 32, 96);
     f_icons      = load_font("MaterialSymbolsOutlined.ttf", 36, 32);
+    f_icons_small = load_font("MaterialSymbolsOutlined.ttf", 24, 24);
+    f_state      = load_font("Inter-Medium.ttf", 16, 32);
     f_batt_dir   = load_font("MaterialSymbolsOutlined.ttf", 76, 8);
     f_icons_large = load_font("MaterialSymbolsOutlined.ttf", 48, 24);
     f_icons_huge  = load_font("MaterialSymbolsOutlined.ttf", 80, 8);
@@ -2698,6 +3192,8 @@ int main(int argc, char ** argv)
         else if(strcmp(argv[1], "home") == 0) { ha_refresh_home(); ui_update_home(); open_overlay(home_power_overlay, close_home_timer); }
         else if(strcmp(argv[1], "inv") == 0) { ha_refresh_inv(); ui_update_inverter(); open_overlay(inverter_overlay, close_inverter_timer); }
         else if(strcmp(argv[1], "wifi") == 0) { ui_update_wifi(); open_overlay(wifi_overlay, close_wifi_timer); }
+else if(strcmp(argv[1], "light") == 0) { ha_refresh_light(); ui_update_light(); open_overlay(light_overlay, close_light_timer); }
+else if(strcmp(argv[1], "house") == 0) { open_overlay(house_overlay, close_house_timer); }
         else if(strcmp(argv[1], "anim") == 0) { if(ha_timer) lv_timer_pause(ha_timer); lv_label_set_text(batt_dir_icon, "\uE5D8"); lv_obj_set_style_text_color(batt_dir_icon, lv_color_hex(COL_GREEN), 0); charge_anim_set(true); }
     }
 
