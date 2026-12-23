@@ -318,6 +318,7 @@ static int   dist_mm = -1;        /* mm, -1 unknown */
 static int   presence_now = 0;
 static int   backlight_max = 255;
 static int   backlight_now = -1;
+static int   bl_target = -1;
 static int   screen_sleeping = 0;
 static int   pre_sleep_brightness = 200;
 static int   last_lux_dark = 0;
@@ -734,8 +735,8 @@ static size_t web_page(char * buf, size_t cap)
     size_t o = 0;
     o = ap(buf, o, cap, "<!doctype html><html lang=\"uk\"><head><meta charset=\"utf-8\">"
         "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
-        "<title>Сонячна панель — налаштування</title><style>%s</style></head><body><div class=\"wrap\">", WEB_CSS);
-    o = ap(buf, o, cap, "<h1>Сонячна панель</h1><p class=\"sub\">192.168.5.140 · веб-керування дашбордом · "
+        "<title>Панель керування MOES TPP05-Z(US) — налаштування</title><style>%s</style></head><body><div class=\"wrap\">", WEB_CSS);
+    o = ap(buf, o, cap, "<h1>Панель керування MOES TPP05-Z(US)</h1><p class=\"sub\">192.168.5.140 · веб-керування дашбордом · "
         "<a href=\"/state\">/state (JSON)</a></p>");
 
     char luxs[24], dists[24];
@@ -1390,7 +1391,7 @@ static void apply_theme(void)
     lv_obj_set_style_bg_color(scr, lv_color_hex(dark ? COL_BLACK : COL_GRAY_LIGHT), 0);
     if(bg_loaded) {             /* bg.bin (RGB565 480x854); light theme only hints at it */
         lv_obj_set_style_bg_image_src(scr, &bg_dsc, 0);
-        lv_obj_set_style_bg_image_opa(scr, dark ? LV_OPA_COVER : 38, 0);
+        lv_obj_set_style_bg_image_opa(scr, dark ? LV_OPA_COVER : 112, 0);  /* light: visible but pale */
     }
     lv_obj_set_style_text_color(title_label, lv_color_hex(text_primary), 0);
     lv_obj_set_style_text_color(graph_title, lv_color_hex(text_primary), 0);
@@ -1510,7 +1511,7 @@ static int last_sunday_dom(int year, int mon0)
     return r.tm_mday - r.tm_wday;
 }
 
-static int kyiv_hour(void)
+static void kyiv_hm(int * hh, int * mm)
 {
     time_t now = time(NULL);
     struct tm t; gmtime_r(&now, &t);
@@ -1521,7 +1522,16 @@ static int kyiv_hour(void)
     b.tm_year = y - 1900; b.tm_mon = 9; b.tm_mday = last_sunday_dom(y, 9); b.tm_hour = 1;
     time_t ta = timegm(&a), tb = timegm(&b);
     int off = 2 + ((now >= ta && now < tb) ? 1 : 0);
-    return (t.tm_hour + off) % 24;
+    int tot = ((t.tm_hour + off) % 24) * 60 + t.tm_min;
+    if(hh) *hh = tot / 60;
+    if(mm) *mm = tot % 60;
+}
+
+static int kyiv_hour(void)
+{
+    int hh;
+    kyiv_hm(&hh, NULL);
+    return hh;
 }
 
 static int last_auto_dark = -1;
@@ -2249,7 +2259,7 @@ static void build_ui(void)
     lv_obj_set_style_bg_color(scr, lv_color_hex(COL_BLACK), 0);
     lv_obj_set_style_bg_opa(scr, LV_OPA_COVER, 0);
 
-    title_label = mk_label(scr, f_title, COL_WHITE, "Сонячна станція");
+    title_label = mk_label(scr, f_title, COL_WHITE, "--:--");   /* live clock (Kyiv), replaces the title */
     lv_obj_align(title_label, LV_ALIGN_TOP_LEFT, 16, 10);
 
     lbl_main_warning_icon = mk_label(scr, f_icons, COL_GREEN, "\uE5CA");
@@ -2409,11 +2419,33 @@ static void backlight_set(int v)
     backlight_now = v;
 }
 
+/* all brightness changes go through here: backlight_set() is only the hw write */
+static void backlight_go(int v)
+{
+    if(v < 0) v = 0;
+    if(v > backlight_max) v = backlight_max;
+    if(backlight_now < 0) { backlight_set(v); bl_target = v; return; }
+    bl_target = v;
+}
+
+/* 25 ms ramp timer: move ~16% of the remaining distance per tick (≈0.6-0.9 s full swing) */
+static void bl_ramp_cb(lv_timer_t * t)
+{
+    (void)t;
+    if(bl_target < 0 || backlight_now < 0 || backlight_now == bl_target) return;
+    int diff = bl_target - backlight_now;
+    int step = (int)((float)diff * 0.16f);
+    if(step == 0) step = (diff > 0) ? 1 : -1;
+    int nv = backlight_now + step;
+    if((diff > 0 && nv > bl_target) || (diff < 0 && nv < bl_target)) nv = bl_target;
+    backlight_set(nv);
+}
+
 static int auto_brightness_target(void)
 {
     int bmin = settings[S_BRIGHT_MIN].val, bmax = settings[S_BRIGHT_MAX].val;
     if(bmax < bmin) bmax = bmin;
-    if(lux_sm < 0) return backlight_now >= 0 ? backlight_now : bmin;
+    if(lux_sm < 0) return bl_target >= 0 ? bl_target : (backlight_now >= 0 ? backlight_now : bmin);
     float f = log10f(lux_sm + 1.0f) / 3.0f;   /* 1000 lx -> 1.0 */
     if(f < 0) f = 0;
     if(f > 1) f = 1;
@@ -2466,21 +2498,25 @@ static void sensor_timer_cb(lv_timer_t * t)
         want_sleep = 0;
     }
     if(want_sleep && !screen_sleeping) {
-        pre_sleep_brightness = backlight_now >= 0 ? backlight_now : settings[S_BRIGHT_MAX].val;
-        backlight_set(settings[S_PRES_ACTION].val == 1 ? 0 : settings[S_PRES_DIM].val);
+        pre_sleep_brightness = bl_target >= 0 ? bl_target : (backlight_now >= 0 ? backlight_now : settings[S_BRIGHT_MAX].val);
+        backlight_go(settings[S_PRES_ACTION].val == 1 ? 0 : settings[S_PRES_DIM].val);   /* fade out */
         screen_sleeping = 1;
     } else if(!want_sleep && screen_sleeping) {
         screen_sleeping = 0;
-        backlight_set(settings[S_AUTO_BRIGHT].val ? auto_brightness_target() : pre_sleep_brightness);
+        backlight_go(settings[S_AUTO_BRIGHT].val ? auto_brightness_target() : pre_sleep_brightness);   /* fade in */
         if(touch && ind) lv_indev_wait_release(ind);   /* swallow the wake tap */
     }
 
-    /* auto brightness while awake */
-    if(!screen_sleeping && settings[S_AUTO_BRIGHT].val) {
-        int tgt = auto_brightness_target();
-        int diff = tgt - backlight_now;
-        if(diff < 0) diff = -diff;
-        if(backlight_now < 0 || diff >= 6) backlight_set(tgt);
+    /* auto brightness while awake: only set the target, the 25 ms ramp smooths it */
+    if(!screen_sleeping && settings[S_AUTO_BRIGHT].val) backlight_go(auto_brightness_target());
+
+    /* header clock */
+    {
+        static char last_clock[8] = "";
+        char cbuf[8];
+        if(time_known) { int hh, mm; kyiv_hm(&hh, &mm); snprintf(cbuf, sizeof cbuf, "%02d:%02d", hh, mm); }
+        else snprintf(cbuf, sizeof cbuf, "--:--");
+        if(strcmp(cbuf, last_clock) != 0) { strcpy(last_clock, cbuf); lv_label_set_text(title_label, cbuf); }
     }
 
     theme_check_time();
@@ -2549,6 +2585,7 @@ int main(int argc, char ** argv)
     if(ha_enabled) ha_timer = lv_timer_create(ha_timer_cb, 1000, NULL);
     last_activity = lv_tick_get();
     lv_timer_create(sensor_timer_cb, 500, NULL);
+    lv_timer_create(bl_ramp_cb, 25, NULL);
     theme_check_time();
     theme_write_state();
     { pthread_t wt; if(pthread_create(&wt, NULL, web_thread, NULL) == 0) pthread_detach(wt); }
