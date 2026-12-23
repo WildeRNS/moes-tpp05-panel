@@ -18,3 +18,7 @@ wifi_scan.txt
 *.key
 *.pem
 *.ed25519
+
+# python bytecode
+__pycache__/
+*.pyc

@@ -1,0 +1,18 @@
+[Unit]
+Description=TPP05 panel wake-word service (openWakeWord ONNX)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/home/hermes/tpp05-wakeword
+ExecStart=/home/hermes/.local/opt/wakeword-venv/bin/python /home/hermes/tpp05-wakeword/wakeword_service.py
+Restart=always
+RestartSec=2
+Environment=WAKE_PORT=10710
+Environment=PYTHONPATH=/home/hermes/tpp05-wakeword/lib
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=default.target

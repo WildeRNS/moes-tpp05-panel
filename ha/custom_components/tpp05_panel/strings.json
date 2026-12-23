@@ -1,0 +1,20 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "MOES TPP05 Panel",
+        "description": "Веб-панель LVGL на панелі (типово порт 8080)",
+        "data": {
+          "host": "IP-адреса",
+          "port": "Порт"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Не вдалося підключитися до панелі"
+    },
+    "abort": {
+      "already_configured": "Панель уже додана"
+    }
+  }
+}

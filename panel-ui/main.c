@@ -2,6 +2,7 @@
  * Layout/logic ported from the user's ESPHome CYD YAML (240x320 -> scaled x2 + reflow).
  */
 #include "lvgl.h"
+#include "assistant.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -42,7 +43,7 @@
 static lv_font_t *f_small, *f_small_mode, *f_label, *f_value, *f_pct, *f_title, *f_icons, *f_icons_small, *f_batt_dir, *f_state;
 
 /* ---- widgets ---- */
-static lv_obj_t *title_label, *status_label, *lbl_main_warning_icon, *lbl_wifi_icon;
+static lv_obj_t *title_label, *status_label, *lbl_main_warning_icon, *lbl_wifi_icon, *lbl_mic_icon;
 static lv_obj_t *battery_card, *batt_dir_icon, *pct_label, *batt_voltage_lbl, *batt_power_lbl,
                  *battery_bar, *time_info_label;
 static lv_obj_t *pill_home, *pill_pv, *pill_batt;
@@ -70,6 +71,14 @@ static bool zb_bridge_up(void);
 /* ---- overlay widgets ---- */
 static lv_obj_t *battery_overlay, *home_power_overlay, *inverter_overlay;
 static lv_obj_t *ss_ov, *ss_clock;   /* screensaver: dimmed bg + big clock */
+static lv_obj_t *ss_mic_icon;
+static int mic_icon_mode = -1;
+/* voice assistant overlay */
+static lv_font_t *f_assist_status, *f_assist_sub;
+static lv_obj_t *assist_ov, *assist_halo1, *assist_halo2, *assist_halo3;
+static lv_obj_t *assist_ring1, *assist_ring2, *assist_mic, *assist_wave;
+static lv_obj_t *assist_status_lbl, *assist_sub_lbl, *assist_cap_lbl;
+static lv_obj_t *assist_waveglow1, *assist_waveglow2;
 static lv_obj_t *ss_weather_row, *ss_weather_icon, *ss_weather_temp, *ss_weather_cond;
 /* weather on the screensaver (entity set via web panel, default weather.home) */
 static char w_cond[40] = {0};
@@ -176,6 +185,8 @@ static void ui_update_light(void);
 static void weather_refresh(void);
 static void ui_update_weather(void);
 static void build_overlays(lv_obj_t * scr);
+static void build_assistant_overlay(void);
+static void assist_ui_timer_cb(lv_timer_t * t);
 static void theme_check_time(void);
 static void theme_write_state(void);
 static void ents_load(void);
@@ -186,13 +197,413 @@ static void ents_load(void);
 static char ha_host[64] = {0};
 static int  ha_port = 8123;
 static char ha_token[512] = {0};
+static char wake_host[64] = "192.168.10.51";
+static int  wake_port = 10710;
 static bool ha_enabled = false;
 static int  ha_fail = 0;
 static lv_timer_t * ha_timer = NULL;
 
 static volatile int ents_dirty = 0;
 static volatile int settings_dirty = 0;
+static volatile int web_wake_req = 0;
+static volatile int web_theme_toggle_req = 0;
+static volatile int web_theme_mode_dirty = 0;
 static int theme_mode = 0;   /* 0 auto, 1 light, 2 dark */
+
+void assistant_on_wake(void) { web_wake_req = 1; }
+
+/* ================= voice assistant overlay ================= */
+
+static pthread_mutex_t assist_ui_mu = PTHREAD_MUTEX_INITIALIZER;
+static volatile int assist_ui_state = ASSIST_UI_IDLE;
+static char assist_ui_heard_s[300] = "";
+static char assist_ui_answer_s[500] = "";
+static float assist_wave_t = 0.0f;
+static float assist_ring_t = 0.0f;
+static int assist_ui_last_state = -1;
+static int assist_ui_last_alpha = 255;
+static uint32_t assist_ui_hide_at = 0;
+static int assist_ui_alpha = 255;
+static char assist_ui_last_status[64] = "";
+static char assist_ui_last_sub[600] = "";
+
+void assistant_ui_set_state(int state)
+{
+    if(state == ASSIST_UI_LISTENING) {
+        pthread_mutex_lock(&assist_ui_mu);
+        assist_ui_heard_s[0] = 0;
+        assist_ui_answer_s[0] = 0;
+        pthread_mutex_unlock(&assist_ui_mu);
+    }
+    assist_ui_state = state;
+}
+
+void assistant_ui_set_heard(const char *text)
+{
+    if(!text) return;
+    pthread_mutex_lock(&assist_ui_mu);
+    snprintf(assist_ui_heard_s, sizeof assist_ui_heard_s, "%s", text);
+    pthread_mutex_unlock(&assist_ui_mu);
+}
+
+void assistant_ui_set_answer(const char *text)
+{
+    if(!text) return;
+    pthread_mutex_lock(&assist_ui_mu);
+    snprintf(assist_ui_answer_s, sizeof assist_ui_answer_s, "%s", text);
+    pthread_mutex_unlock(&assist_ui_mu);
+}
+
+static lv_obj_t * assist_circle(lv_obj_t * parent, int size, uint32_t color, lv_opa_t opa)
+{
+    lv_obj_t * c = lv_obj_create(parent);
+    lv_obj_remove_style_all(c);
+    lv_obj_set_size(c, size, size);
+    lv_obj_set_style_radius(c, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_color(c, lv_color_hex(color), 0);
+    lv_obj_set_style_bg_opa(c, opa, 0);
+    lv_obj_set_pos(c, 240 - size / 2, 238 - size / 2);
+    lv_obj_remove_flag(c, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_remove_flag(c, LV_OBJ_FLAG_CLICKABLE);
+    return c;
+}
+
+static void assist_draw_line(lv_layer_t * layer, int x1, int y1, int x2, int y2,
+                             int width, lv_color_t color, lv_opa_t opa)
+{
+    lv_draw_line_dsc_t d;
+    lv_draw_line_dsc_init(&d);
+    d.color = color;
+    d.width = width;
+    d.opa = opa;
+    d.round_start = true;
+    d.round_end = true;
+    d.p1.x = x1; d.p1.y = y1;
+    d.p2.x = x2; d.p2.y = y2;
+    lv_draw_line(layer, &d);
+}
+
+static void assist_mic_draw_cb(lv_event_t * e)
+{
+    lv_layer_t * layer = lv_event_get_layer(e);
+    if(!layer) return;
+    lv_area_t a;
+    lv_obj_get_coords(assist_mic, &a);
+    int ox = a.x1, oy = a.y1;
+    int cx = ox + 90;
+
+    /* bottom holder arc (U shape) as a polyline */
+    int px = 0, py = 0, first = 1;
+    for(int k = 0; k <= 16; k++) {
+        float th = (150.0f - 120.0f * (float)k / 16.0f) * 3.14159265f / 180.0f;
+        int x = cx + (int)lroundf(48.0f * cosf(th));
+        int y = oy + 80 + (int)lroundf(48.0f * sinf(th));
+        if(!first) assist_draw_line(layer, px, py, x, y, 13, lv_color_hex(0x22D3EE), 28);
+        px = x; py = y; first = 0;
+    }
+    /* soft glow behind the stem/base */
+    assist_draw_line(layer, cx, oy + 126, cx, oy + 170, 13, lv_color_hex(0x22D3EE), 26);
+    assist_draw_line(layer, cx - 29, oy + 170, cx + 29, oy + 170, 13, lv_color_hex(0x22D3EE), 26);
+
+    /* capsule body */
+    lv_draw_rect_dsc_t rd;
+    lv_draw_rect_dsc_init(&rd);
+    rd.bg_color = lv_color_hex(0x22D3EE);
+    rd.bg_opa = 38;
+    rd.border_color = lv_color_hex(0xBAF3FF);
+    rd.border_width = 5;
+    rd.border_opa = 245;
+    rd.radius = 22;
+    lv_area_t body = { ox + 68, oy + 20, ox + 112, oy + 104 };
+    lv_draw_rect(layer, &rd, &body);
+
+    /* holder arc */
+    px = 0; py = 0; first = 1;
+    for(int k = 0; k <= 16; k++) {
+        float th = (150.0f - 120.0f * (float)k / 16.0f) * 3.14159265f / 180.0f;
+        int x = cx + (int)lroundf(48.0f * cosf(th));
+        int y = oy + 80 + (int)lroundf(48.0f * sinf(th));
+        if(!first) assist_draw_line(layer, px, py, x, y, 5, lv_color_hex(0x9FEAFF), 240);
+        px = x; py = y; first = 0;
+    }
+    assist_draw_line(layer, cx, oy + 126, cx, oy + 170, 5, lv_color_hex(0x9FEAFF), 240);
+    assist_draw_line(layer, cx - 29, oy + 170, cx + 29, oy + 170, 5, lv_color_hex(0x9FEAFF), 240);
+}
+
+#define ASSIST_W_ROWS 6
+#define ASSIST_W_COLS 48
+
+static lv_color_t assist_wave_color(float u, float glow)
+{
+    static const float stops[5] = { 0.0f, 0.26f, 0.50f, 0.74f, 1.0f };
+    static const uint32_t hexes[5] = { 0x22D3EE, 0x3B82F6, 0x6366F1, 0xA855F7, 0xF472B6 };
+    int k = 0;
+    while(k < 3 && u > stops[k + 1]) k++;
+    float span = stops[k + 1] - stops[k];
+    float f = span > 0.0001f ? (u - stops[k]) / span : 0.0f;
+    uint32_t a = hexes[k], b = hexes[k + 1];
+    int ar = (a >> 16) & 255, ag = (a >> 8) & 255, ab = a & 255;
+    int br = (b >> 16) & 255, bg = (b >> 8) & 255, bb = b & 255;
+    int r = ar + (int)lroundf((br - ar) * f);
+    int g = ag + (int)lroundf((bg - ag) * f);
+    int bl = ab + (int)lroundf((bb - ab) * f);
+    lv_color_t c = lv_color_make((uint8_t)r, (uint8_t)g, (uint8_t)bl);
+    return lv_color_mix(lv_color_hex(0xEAF8FF), c, (uint8_t)(glow * 125.0f));
+}
+
+static void assist_wave_draw_cb(lv_event_t * e)
+{
+    lv_layer_t * layer = lv_event_get_layer(e);
+    if(!layer) return;
+    lv_area_t a;
+    lv_obj_get_coords(assist_wave, &a);
+    int w = a.x2 - a.x1 + 1;
+    float xs[ASSIST_W_COLS + 1];
+    float ys[ASSIST_W_ROWS][ASSIST_W_COLS + 1];
+    lv_color_t cols[ASSIST_W_COLS + 1];
+    float glows[ASSIST_W_COLS + 1];
+    float envs[ASSIST_W_COLS + 1];
+
+    for(int j = 0; j <= ASSIST_W_COLS; j++) {
+        float u = (float)j / (float)ASSIST_W_COLS;
+        xs[j] = (float)(a.x1 + (int)(u * (float)(w - 1)));
+        envs[j] = sinf(u * 3.14159265f);
+        if(envs[j] < 0.0f) envs[j] = 0.0f;
+        envs[j] = powf(envs[j], 0.75f);
+        float d = (u - 0.5f) / 0.20f;
+        glows[j] = expf(-d * d);
+        cols[j] = assist_wave_color(u, glows[j]);
+    }
+
+    float t = assist_wave_t;
+    for(int i = 0; i < ASSIST_W_ROWS; i++) {
+        float base = (float)(a.y1 + 58 + i * 27);
+        float amp = 24.0f + (float)i * 3.0f;
+        for(int j = 0; j <= ASSIST_W_COLS; j++) {
+            float u = (float)j / (float)ASSIST_W_COLS;
+            float wob = sinf(2.0f * 3.14159265f * 1.20f * u - t * 1.55f + (float)i * 0.55f) * 0.72f
+                      + sinf(2.0f * 3.14159265f * 2.75f * u + t * 1.05f - (float)i * 0.42f) * 0.28f;
+            ys[i][j] = base + amp * envs[j] * wob;
+        }
+    }
+
+    /* subtle vertical connectors between the ribbon layers */
+    for(int j = 3; j < ASSIST_W_COLS; j += 4) {
+        for(int i = 0; i < ASSIST_W_ROWS - 1; i++) {
+            int opa = 34 + i * 9 + (int)(glows[j] * 28.0f);
+            if(opa > 150) opa = 150;
+            assist_draw_line(layer, (int)xs[j], (int)ys[i][j], (int)xs[j], (int)ys[i + 1][j],
+                             1, cols[j], (lv_opa_t)opa);
+        }
+    }
+    /* ribbon lines, back to front */
+    for(int i = 0; i < ASSIST_W_ROWS; i++) {
+        int width = (i == ASSIST_W_ROWS - 1) ? 3 : 2;
+        for(int j = 0; j < ASSIST_W_COLS; j++) {
+            int opa = 58 + i * 28 + (int)(glows[j] * 48.0f);
+            if(opa > 245) opa = 245;
+            assist_draw_line(layer, (int)xs[j], (int)ys[i][j], (int)xs[j + 1], (int)ys[i][j + 1],
+                             width, cols[j], (lv_opa_t)opa);
+        }
+    }
+}
+
+static void assist_ring_place(lv_obj_t * r, float p, int base_size, int grow, int max_opa)
+{
+    if(!r) return;
+    int s = base_size + (int)((float)grow * p);
+    lv_obj_set_size(r, s, s);
+    lv_obj_set_pos(r, 240 - s / 2, 238 - s / 2);
+    int opa = (int)((float)max_opa * (1.0f - p) * (1.0f - p));
+    lv_obj_set_style_border_opa(r, (lv_opa_t)opa, 0);
+}
+
+static void build_assistant_overlay(void)
+{
+    assist_ov = lv_obj_create(lv_layer_top());
+    lv_obj_remove_style_all(assist_ov);
+    lv_obj_set_pos(assist_ov, 0, 0);
+    lv_obj_set_size(assist_ov, UI_W, UI_H);
+    lv_obj_set_style_bg_color(assist_ov, lv_color_hex(0x040A17), 0);
+    lv_obj_set_style_bg_opa(assist_ov, LV_OPA_COVER, 0);
+    lv_obj_remove_flag(assist_ov, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_remove_flag(assist_ov, LV_OBJ_FLAG_CLICKABLE);
+
+    assist_cap_lbl = lv_label_create(assist_ov);
+    lv_obj_set_style_text_font(assist_cap_lbl, f_state, 0);
+    lv_obj_set_style_text_color(assist_cap_lbl, lv_color_hex(0x5F8FB8), 0);
+    lv_obj_set_style_text_letter_space(assist_cap_lbl, 3, 0);
+    lv_label_set_text(assist_cap_lbl, "ГОЛОСОВИЙ АСИСТЕНТ");
+    lv_obj_align(assist_cap_lbl, LV_ALIGN_TOP_MID, 0, 46);
+
+    assist_halo1 = assist_circle(assist_ov, 340, 0x0A3A6E, 75);
+    assist_halo2 = assist_circle(assist_ov, 250, 0x0C4A8A, 85);
+    assist_halo3 = assist_circle(assist_ov, 170, 0x0B6BA8, 80);
+
+    assist_ring1 = lv_obj_create(assist_ov);
+    lv_obj_remove_style_all(assist_ring1);
+    lv_obj_set_style_radius(assist_ring1, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_opa(assist_ring1, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(assist_ring1, 2, 0);
+    lv_obj_set_style_border_color(assist_ring1, lv_color_hex(0x67E8F9), 0);
+    lv_obj_set_style_border_opa(assist_ring1, 0, 0);
+    lv_obj_remove_flag(assist_ring1, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_remove_flag(assist_ring1, LV_OBJ_FLAG_CLICKABLE);
+    assist_ring2 = lv_obj_create(assist_ov);
+    lv_obj_remove_style_all(assist_ring2);
+    lv_obj_set_style_radius(assist_ring2, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_opa(assist_ring2, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(assist_ring2, 2, 0);
+    lv_obj_set_style_border_color(assist_ring2, lv_color_hex(0x67E8F9), 0);
+    lv_obj_set_style_border_opa(assist_ring2, 0, 0);
+    lv_obj_remove_flag(assist_ring2, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_remove_flag(assist_ring2, LV_OBJ_FLAG_CLICKABLE);
+
+    assist_mic = lv_obj_create(assist_ov);
+    lv_obj_remove_style_all(assist_mic);
+    lv_obj_set_pos(assist_mic, 150, 133);
+    lv_obj_set_size(assist_mic, 180, 210);
+    lv_obj_remove_flag(assist_mic, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_remove_flag(assist_mic, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(assist_mic, assist_mic_draw_cb, LV_EVENT_DRAW_MAIN_END, NULL);
+
+    assist_status_lbl = lv_label_create(assist_ov);
+    lv_obj_set_style_text_font(assist_status_lbl, f_assist_status ? f_assist_status : f_title, 0);
+    lv_obj_set_style_text_color(assist_status_lbl, lv_color_hex(0xEAF8FF), 0);
+    lv_obj_align(assist_status_lbl, LV_ALIGN_TOP_MID, 0, 386);
+    lv_label_set_text(assist_status_lbl, "");
+
+    assist_sub_lbl = lv_label_create(assist_ov);
+    lv_obj_set_style_text_font(assist_sub_lbl, f_assist_sub ? f_assist_sub : f_small, 0);
+    lv_obj_set_style_text_color(assist_sub_lbl, lv_color_hex(0xA7D4EE), 0);
+    lv_obj_set_style_text_align(assist_sub_lbl, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_width(assist_sub_lbl, 424);
+    lv_obj_set_height(assist_sub_lbl, 92);
+    lv_label_set_long_mode(assist_sub_lbl, LV_LABEL_LONG_DOT);
+    lv_obj_set_pos(assist_sub_lbl, 28, 448);
+    lv_label_set_text(assist_sub_lbl, "");
+
+    assist_waveglow1 = lv_obj_create(assist_ov);
+    lv_obj_remove_style_all(assist_waveglow1);
+    lv_obj_set_size(assist_waveglow1, 380, 132);
+    lv_obj_set_style_radius(assist_waveglow1, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_color(assist_waveglow1, lv_color_hex(0x0B4C86), 0);
+    lv_obj_set_style_bg_opa(assist_waveglow1, 55, 0);
+    lv_obj_set_pos(assist_waveglow1, 50, 664);
+    lv_obj_remove_flag(assist_waveglow1, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_remove_flag(assist_waveglow1, LV_OBJ_FLAG_CLICKABLE);
+    assist_waveglow2 = lv_obj_create(assist_ov);
+    lv_obj_remove_style_all(assist_waveglow2);
+    lv_obj_set_size(assist_waveglow2, 230, 76);
+    lv_obj_set_style_radius(assist_waveglow2, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_color(assist_waveglow2, lv_color_hex(0x0E7490), 0);
+    lv_obj_set_style_bg_opa(assist_waveglow2, 55, 0);
+    lv_obj_set_pos(assist_waveglow2, 125, 692);
+    lv_obj_remove_flag(assist_waveglow2, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_remove_flag(assist_waveglow2, LV_OBJ_FLAG_CLICKABLE);
+
+    assist_wave = lv_obj_create(assist_ov);
+    lv_obj_remove_style_all(assist_wave);
+    lv_obj_set_pos(assist_wave, 0, 554);
+    lv_obj_set_size(assist_wave, UI_W, 300);
+    lv_obj_remove_flag(assist_wave, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_remove_flag(assist_wave, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(assist_wave, assist_wave_draw_cb, LV_EVENT_DRAW_MAIN_END, NULL);
+
+    lv_obj_add_flag(assist_ov, LV_OBJ_FLAG_HIDDEN);
+}
+
+static void assist_ui_timer_cb(lv_timer_t * t)
+{
+    (void)t;
+    if(!assist_ov) return;
+    int st = assist_ui_state;
+    if(st != assist_ui_last_state) {
+        assist_ui_last_state = st;
+        if(st == ASSIST_UI_IDLE) {
+            if(overlay_visible(assist_ov)) assist_ui_hide_at = lv_tick_get() + 650;
+        } else {
+            assist_ui_hide_at = (st == ASSIST_UI_ERROR) ? lv_tick_get() + 2600 : 0;
+            if(!overlay_visible(assist_ov)) {
+                lv_obj_remove_flag(assist_ov, LV_OBJ_FLAG_HIDDEN);
+                lv_obj_move_foreground(assist_ov);
+                assist_ui_alpha = 0;
+                assist_wave_t = 0.0f;
+                assist_ring_t = 0.0f;
+                assist_ui_last_status[0] = 0;
+                assist_ui_last_sub[0] = 0;
+                lv_obj_set_style_opa(assist_ov, (lv_opa_t)0, 0);
+                assist_ui_last_alpha = -1;
+            }
+            web_wake_req = 1;
+        }
+    }
+    if(!overlay_visible(assist_ov)) return;
+
+    char heard[300], answer[500];
+    pthread_mutex_lock(&assist_ui_mu);
+    snprintf(heard, sizeof heard, "%s", assist_ui_heard_s);
+    snprintf(answer, sizeof answer, "%s", assist_ui_answer_s);
+    pthread_mutex_unlock(&assist_ui_mu);
+
+    const char * status = "";
+    const char * sub = "";
+    switch(st) {
+        case ASSIST_UI_LISTENING: status = "Слухаю…"; sub = heard[0] ? heard : "Говори…"; break;
+        case ASSIST_UI_THINKING:  status = "Розпізнаю…"; sub = heard[0] ? heard : "Хвилинку…"; break;
+        case ASSIST_UI_SPEAKING:  status = "Відповідаю…"; sub = answer[0] ? answer : heard; break;
+        case ASSIST_UI_ERROR:     status = "Не вийшло"; sub = heard[0] ? heard : "Не почув, спробуй ще"; break;
+        default: break;
+    }
+    if(strcmp(status, assist_ui_last_status) != 0) {
+        snprintf(assist_ui_last_status, sizeof assist_ui_last_status, "%s", status);
+        lv_label_set_text(assist_status_lbl, status);
+        lv_obj_set_style_text_color(assist_status_lbl,
+            lv_color_hex(st == ASSIST_UI_ERROR ? 0xFFC2C2 : 0xEAF8FF), 0);
+    }
+    if(strcmp(sub, assist_ui_last_sub) != 0) {
+        snprintf(assist_ui_last_sub, sizeof assist_ui_last_sub, "%s", sub);
+        lv_label_set_text(assist_sub_lbl, sub);
+    }
+
+    uint32_t now = lv_tick_get();
+    if(assist_ui_hide_at && (int32_t)(now - assist_ui_hide_at) >= 0) {
+        assist_ui_alpha -= 52;
+        if(assist_ui_alpha <= 0) {
+            lv_obj_add_flag(assist_ov, LV_OBJ_FLAG_HIDDEN);
+            assist_ui_alpha = 0;
+            assist_ui_last_alpha = 0;
+            return;
+        }
+    } else if(assist_ui_alpha < 255) {
+        assist_ui_alpha += 52;
+        if(assist_ui_alpha > 255) assist_ui_alpha = 255;
+    }
+    if(assist_ui_alpha != assist_ui_last_alpha) {
+        assist_ui_last_alpha = assist_ui_alpha;
+        lv_obj_set_style_opa(assist_ov, (lv_opa_t)assist_ui_alpha, 0);
+    }
+
+    assist_wave_t += 0.13f;
+    if(assist_wave_t > 2000.0f) assist_wave_t -= 2000.0f;
+    assist_ring_t += 0.028f;
+    if(assist_ring_t > 1000.0f) assist_ring_t -= 1000.0f;
+
+    float pulse = sinf(assist_wave_t * 0.9f);
+    if(assist_halo1) lv_obj_set_style_bg_opa(assist_halo1, (lv_opa_t)(78 + (int)(pulse * 22.0f)), 0);
+    if(assist_halo2) lv_obj_set_style_bg_opa(assist_halo2, (lv_opa_t)(86 + (int)(pulse * 24.0f)), 0);
+    if(assist_halo3) lv_obj_set_style_bg_opa(assist_halo3, (lv_opa_t)(82 - (int)(pulse * 20.0f)), 0);
+
+    float p1 = assist_ring_t - floorf(assist_ring_t);
+    float p2 = p1 + 0.5f; if(p2 >= 1.0f) p2 -= 1.0f;
+    assist_ring_place(assist_ring1, p1, 118, 238, 180);
+    assist_ring_place(assist_ring2, p2, 118, 238, 180);
+
+    int bob = (int)lroundf(4.0f * sinf(assist_wave_t * 1.25f));
+    lv_obj_set_pos(assist_mic, 150, 133 + bob);
+    lv_obj_invalidate(assist_mic);
+    lv_obj_invalidate(assist_wave);
+}
 
 /* ---------- entity map (editable via web panel) ---------- */
 #define ENT_FILE "/tuya/data/ui/entities.ini"
@@ -322,7 +733,7 @@ static bool ha_fetch_key(const char * key, char * out, size_t n)
 #define SETTINGS_FILE "/tuya/data/ui/settings.ini"
 enum { S_AUTO_BRIGHT, S_BRIGHT_MIN, S_BRIGHT_MAX, S_PRES_ON, S_PRES_ACTION, S_PRES_DIM,
        S_PRES_TIMEOUT, S_PRES_DIST, S_LUX_THEME, S_LUX_THRESH, S_BG_OPA_DARK, S_BG_OPA_LIGHT,
-       S_SCREENSAVER, S_WEATHER, S_COUNT };
+       S_SCREENSAVER, S_WEATHER, S_ASSIST_ON, S_MIC_ON, S_ASSIST_START, S_ASSIST_END, S_COUNT };
 
 typedef struct { const char * key; const char * label; const char * hint; int def, val, min, max, kind; } setting_t;
 static setting_t settings[S_COUNT] = {
@@ -340,7 +751,36 @@ static setting_t settings[S_COUNT] = {
     {"bg_opa_light",      "Фон: непрозорість, світла тема", "% (0 — фон не видно, 100 — повністю)", 44, 44, 0, 100, 1},
     {"screensaver",       "Скрінсейвер", "коли екран спить — притемнений фон + годинник по центру (замість тьмяного дашборда)", 1, 1, 0, 1, 0},
     {"weather_on",        "Погода на скрінсейвері", "іконка, температура й опис стану внизу екрана",    1, 1, 0, 1, 0},
+    {"assistant_on",      "Голосовий асистент", "слухати wake word («Алекса») і відповідати на команди", 1, 1, 0, 1, 0},
+    {"mic_on",            "Мікрофон", "фізичний запис із мікрофона; без нього асистент не слухає",    1, 1, 0, 1, 0},
+    {"assist_start",      "Асистент: початок", "початок вікна роботи (Київ, HH:MM)",                 480, 480, 0, 1439, 3},
+    {"assist_end",        "Асистент: кінець", "кінець вікна роботи (Київ, HH:MM)",                  1260, 1260, 0, 1439, 3},
 };
+
+/* kind 3 settings are minutes-since-midnight, shown/edited as HH:MM */
+static void setting_time_text(int mins, char * out, size_t cap)
+{
+    if(mins < 0) mins = 0;
+    if(mins > 1439) mins = 1439;
+    snprintf(out, cap, "%02d:%02d", mins / 60, mins % 60);
+}
+
+/* "HH:MM" (or plain minutes 0..1439) -> minutes; -1 when invalid */
+static int setting_parse_time(const char * s)
+{
+    int h = 0, m = 0;
+    while(*s == ' ') s++;
+    if(strchr(s, ':')) {
+        if(sscanf(s, "%d:%d", &h, &m) == 2 && h >= 0 && h < 24 && m >= 0 && m < 60) return h * 60 + m;
+        return -1;
+    }
+    char * end = NULL;
+    long v = strtol(s, &end, 10);
+    while(end && *end == ' ') end++;
+    if(end == s || (end && *end)) return -1;
+    if(v < 0 || v > 1439) return -1;
+    return (int)v;
+}
 
 static void settings_load(void)
 {
@@ -484,6 +924,13 @@ static void ha_load_config(void)
         else if(strncmp(line, "theme_mode=", 11) == 0) {
             const char * m = line + 11;
             theme_mode = strncmp(m, "light", 5) == 0 ? 1 : (strncmp(m, "dark", 4) == 0 ? 2 : 0);
+        }
+        else if(strncmp(line, "wake_host=", 10) == 0) {
+            strncpy(wake_host, line + 10, sizeof wake_host - 1);
+        }
+        else if(strncmp(line, "wake_port=", 10) == 0) {
+            int wp = atoi(line + 10);
+            if(wp > 0 && wp < 65536) wake_port = wp;
         }
     }
     fclose(f);
@@ -879,7 +1326,7 @@ static const char WEB_CSS[] =
 ".grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(270px,1fr));gap:12px 16px}"
 ".field{display:flex;flex-direction:column;gap:4px;font-size:13px;color:#c6ccd8}"
 ".key{color:#5f6779;font-size:11px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace}"
-".field input[type=text],.field input[type=number],.field select{width:100%;padding:8px 10px;border-radius:8px;border:1px solid #2a3241;background:#0e1218;color:#e7e9ee;font:13px ui-monospace,SFMono-Regular,Menlo,monospace}"
+".field input[type=text],.field input[type=number],.field input[type=time],.field select{width:100%;padding:8px 10px;border-radius:8px;border:1px solid #2a3241;background:#0e1218;color:#e7e9ee;font:13px ui-monospace,SFMono-Regular,Menlo,monospace}"
 ".field select{font-family:inherit}"
 ".field input:focus,.field select:focus{outline:2px solid #2ecc71;border-color:#2ecc71}"
 ".check{display:flex;gap:10px;align-items:flex-start;padding:7px 0 3px}"
@@ -893,6 +1340,7 @@ static const char WEB_CSS[] =
 ".chips{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 12px}"
 ".chip{background:#0f1720;border:1px solid #233042;border-radius:8px;padding:5px 9px;font-size:12px;color:#9fb3c8}"
 ".chip b{color:#dbe7f3;font-weight:600}"
+    ".chip b.on{color:#5bd685}.chip b.off{color:#e08a1e}"
 ".wifi-form{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:10px 14px;align-items:end}"
 ".wifi-form .actions{margin-top:0}"
 ".field input[type=password]{width:100%;padding:8px 10px;border-radius:8px;border:1px solid #2a3241;background:#0e1218;color:#e7e9ee;font:13px ui-monospace,SFMono-Regular,Menlo,monospace}"
@@ -1033,10 +1481,35 @@ static size_t web_page(char * buf, size_t cap)
             up ? "працює" : "зупинено", es_ip[0] ? es_ip : "192.168.5.140", es_ip[0] ? es_ip : "192.168.5.140");
     }
 
-    /* sensor / screen settings */
-    o = ap(buf, o, cap, "<form method=\"post\" action=\"/settings\"><section class=\"card\">"
-        "<h2>Датчики та екран</h2><div class=\"grid\">");
-    for(int i = 0; i < S_COUNT; i++) {
+    /* voice assistant / schedule + sensor settings (single form) */
+    {
+        char ts[8], te[8];
+        setting_time_text(settings[S_ASSIST_START].val, ts, sizeof ts);
+        setting_time_text(settings[S_ASSIST_END].val, te, sizeof te);
+        const char * st_txt, * st_cls;
+        if(!settings[S_ASSIST_ON].val) { st_txt = "вимкнено (асистент)"; st_cls = "off"; }
+        else if(!settings[S_MIC_ON].val) { st_txt = "вимкнено (мікрофон)"; st_cls = "off"; }
+        else if(!assistant_schedule_active()) { st_txt = "вимкнено (поза розкладом)"; st_cls = "off"; }
+        else { st_txt = "слухає"; st_cls = "on"; }
+        o = ap(buf, o, cap,
+            "<form method=\"post\" action=\"/settings\">"
+            "<section class=\"card\"><h2>Голосовий асистент</h2>"
+            "<div class=\"chips\"><span class=\"chip\">Зараз <b class=\"%s\">%s</b></span>"
+            "<span class=\"chip\">Розклад <b>%s–%s</b> · Київ</span></div>"
+            "<div class=\"grid\">"
+            "<label class=\"check\"><input type=\"checkbox\" name=\"assistant_on\" value=\"1\"%s><span class=\"t\">%s<small>%s</small></span></label>"
+            "<label class=\"check\"><input type=\"checkbox\" name=\"mic_on\" value=\"1\"%s><span class=\"t\">%s<small>%s</small></span></label>"
+            "<label class=\"field\">%s <span class=\"key\">%s</span><input type=\"time\" name=\"%s\" value=\"%s\"><small>%s</small></label>"
+            "<label class=\"field\">%s <span class=\"key\">%s</span><input type=\"time\" name=\"%s\" value=\"%s\"><small>%s</small></label>"
+            "</div></section>"
+            "<section class=\"card\"><h2>Датчики та екран</h2><div class=\"grid\">",
+            st_cls, st_txt, ts, te,
+            settings[S_ASSIST_ON].val ? " checked" : "", settings[S_ASSIST_ON].label, settings[S_ASSIST_ON].hint,
+            settings[S_MIC_ON].val ? " checked" : "", settings[S_MIC_ON].label, settings[S_MIC_ON].hint,
+            settings[S_ASSIST_START].label, settings[S_ASSIST_START].key, settings[S_ASSIST_START].key, ts, settings[S_ASSIST_START].hint,
+            settings[S_ASSIST_END].label, settings[S_ASSIST_END].key, settings[S_ASSIST_END].key, te, settings[S_ASSIST_END].hint);
+    }
+    for(int i = 0; i < S_ASSIST_ON; i++) {
         setting_t * st = &settings[i];
         if(st->kind == 0) {
             o = ap(buf, o, cap, "<label class=\"check\"><input type=\"checkbox\" name=\"%s\" value=\"1\"%s>"
@@ -1161,11 +1634,13 @@ static int web_save_settings(const char * body, size_t blen)
             } else {
                 int idx = settings_index(key);
                 if(idx >= 0) {
-                    int v = atoi(val);
-                    if(v < settings[idx].min) v = settings[idx].min;
-                    if(v > settings[idx].max) v = settings[idx].max;
-                    settings[idx].val = v;
-                    changed = 1;
+                    int v = settings[idx].kind == 3 ? setting_parse_time(val) : atoi(val);
+                    if(v >= 0) {
+                        if(v < settings[idx].min) v = settings[idx].min;
+                        if(v > settings[idx].max) v = settings[idx].max;
+                        settings[idx].val = v;
+                        changed = 1;
+                    }
                 }
             }
         }
@@ -1436,6 +1911,139 @@ static void web_redirect(int c, const char * to)
     send(c, hdr, (size_t)hl, 0);
 }
 
+
+static void json_escape(const char * src, char * dst, size_t cap)
+{
+    size_t o = 0;
+    if(cap) dst[0] = 0;
+    for(const unsigned char * p = (const unsigned char *)src; p && *p && o + 8 < cap; p++) {
+        if(*p == '"' || *p == '\\') { dst[o++] = '\\'; dst[o++] = (char)*p; }
+        else if(*p == '\n') { dst[o++] = '\\'; dst[o++] = 'n'; }
+        else if(*p == '\r') { dst[o++] = '\\'; dst[o++] = 'r'; }
+        else if(*p == '\t') { dst[o++] = '\\'; dst[o++] = 't'; }
+        else if(*p < 0x20) { o += (size_t)snprintf(dst + o, cap - o, "\\u%04x", *p); }
+        else dst[o++] = (char)*p;
+    }
+    if(cap) dst[o] = 0;
+}
+
+static int config_set_theme_mode(int mode)
+{
+    const char * want = mode == 1 ? "light" : (mode == 2 ? "dark" : "auto");
+    FILE * in = fopen(UI_CONFIG, "r");
+    if(!in) return -1;
+    FILE * out = fopen(UI_CONFIG ".tmp", "w");
+    if(!out) { fclose(in); return -1; }
+    char line[1024]; int found = 0;
+    while(fgets(line, sizeof line, in)) {
+        if(strncmp(line, "theme_mode=", 11) == 0) { fprintf(out, "theme_mode=%s\n", want); found = 1; }
+        else fputs(line, out);
+    }
+    if(!found) fprintf(out, "theme_mode=%s\n", want);
+    fclose(in); fclose(out);
+    chmod(UI_CONFIG ".tmp", 0600);
+    if(rename(UI_CONFIG ".tmp", UI_CONFIG) != 0) { remove(UI_CONFIG ".tmp"); return -1; }
+    return 0;
+}
+
+/* partial update: only keys present in the POST body are changed (unlike the HTML form) */
+static int web_save_settings_partial(const char * body, size_t blen)
+{
+    char * copy = (char *)malloc(blen + 1);
+    if(!copy) return -1;
+    memcpy(copy, body, blen); copy[blen] = 0;
+    int changed = 0, ent_changed = 0, theme_changed = 0;
+    char went[96] = ""; int has_went = 0;
+    char * q = copy;
+    while(q && *q) {
+        char * amp = strchr(q, '&');
+        if(amp) *amp = 0;
+        char * eq = strchr(q, '=');
+        if(eq) {
+            *eq = 0;
+            char key[64], val[128];
+            url_decode(q, key, sizeof key);
+            url_decode(eq + 1, val, sizeof val);
+            if(strcmp(key, "weather_entity") == 0) {
+                char * wv = val; while(*wv == ' ') wv++;
+                size_t wl = strlen(wv); while(wl && wv[wl - 1] == ' ') wv[--wl] = 0;
+                if(wv[0]) { snprintf(went, sizeof went, "%s", wv); has_went = 1; }
+            } else if(strcmp(key, "theme_mode") == 0) {
+                int m = strcmp(val, "light") == 0 ? 1 : (strcmp(val, "dark") == 0 ? 2 : (strcmp(val, "auto") == 0 ? 0 : -1));
+                if(m >= 0) { theme_mode = m; config_set_theme_mode(m); web_theme_mode_dirty = 1; theme_changed = 1; }
+            } else {
+                int idx = settings_index(key);
+                if(idx >= 0) {
+                    int v = settings[idx].kind == 3 ? setting_parse_time(val) : atoi(val);
+                    if(v >= 0) {
+                        if(v < settings[idx].min) v = settings[idx].min;
+                        if(v > settings[idx].max) v = settings[idx].max;
+                        settings[idx].val = v;
+                        changed = 1;
+                    }
+                }
+            }
+        }
+        q = amp ? amp + 1 : NULL;
+    }
+    free(copy);
+    if(has_went) {
+        ents_file_set("weather_entity", went);
+        ent_t * we = ent_find("weather_entity");
+        if(we) snprintf(we->val, sizeof we->val, "%s", went);
+        ents_dirty = 1;
+        ent_changed = 1;
+    }
+    if(changed) {
+        FILE * f = fopen(SETTINGS_FILE ".tmp", "w");
+        if(!f) return -1;
+        for(int i = 0; i < S_COUNT; i++) fprintf(f, "%s=%d\n", settings[i].key, settings[i].val);
+        fclose(f);
+        chmod(SETTINGS_FILE ".tmp", 0600);
+        rename(SETTINGS_FILE ".tmp", SETTINGS_FILE);
+        settings_dirty = 1;
+    }
+    return (changed || ent_changed || theme_changed) ? 1 : 0;
+}
+
+static int web_control(const char * body, size_t blen)
+{
+    char * copy = (char *)malloc(blen + 1);
+    if(!copy) return 0;
+    memcpy(copy, body, blen); copy[blen] = 0;
+    char action[64] = "";
+    char * q = copy;
+    while(q && *q) {
+        char * amp = strchr(q, '&');
+        if(amp) *amp = 0;
+        char * eq = strchr(q, '=');
+        if(eq) {
+            *eq = 0;
+            if(strcmp(q, "action") == 0) url_decode(eq + 1, action, sizeof action);
+        }
+        q = amp ? amp + 1 : NULL;
+    }
+    free(copy);
+    if(strcmp(action, "wake") == 0) { web_wake_req = 1; return 1; }
+    if(strcmp(action, "theme_toggle") == 0) { web_theme_toggle_req = 1; return 1; }
+    if(strcmp(action, "theme_auto") == 0) { theme_mode = 0; config_set_theme_mode(0); web_theme_mode_dirty = 1; return 1; }
+    if(strcmp(action, "theme_light") == 0) { theme_mode = 1; config_set_theme_mode(1); web_theme_mode_dirty = 1; return 1; }
+    if(strcmp(action, "theme_dark") == 0) { theme_mode = 2; config_set_theme_mode(2); web_theme_mode_dirty = 1; return 1; }
+    return 0;
+}
+
+static int web_api_settings_json(char * buf, size_t cap)
+{
+    int o = snprintf(buf, cap, "{");
+    for(int i = 0; i < S_COUNT; i++)
+        o += snprintf(buf + o, cap - (size_t)o, "%s\"%s\":%d", i ? "," : "", settings[i].key, settings[i].val);
+    char we[256];
+    json_escape(ENT("weather_entity"), we, sizeof we);
+    o += snprintf(buf + o, cap - (size_t)o, ",\"weather_entity\":\"%s\",\"theme_mode\":\"%s\"}",
+                  we, theme_mode == 1 ? "light" : (theme_mode == 2 ? "dark" : "auto"));
+    return o;
+}
+
 static void * web_thread(void * arg)
 {
     (void)arg;
@@ -1502,10 +2110,23 @@ static void * web_thread(void * arg)
             char js[512];
             int n = snprintf(js, sizeof js,
                 "{\"lux\":%.2f,\"distance_mm\":%d,\"presence\":%d,\"brightness\":%d,\"sleeping\":%d,"
-                "\"dark\":%d,\"theme_mode\":%d,\"ha_fail\":%d}\n",
+                "\"dark\":%d,\"theme_mode\":%d,\"ha_fail\":%d,\"wifi\":%d,\"assistant_listen\":%d}\n",
                 lux_sm, dist_mm, presence_now, backlight_now, screen_sleeping,
-                (int)is_dark, theme_mode, ha_fail);
+                (int)is_dark, theme_mode, ha_fail, wifi_iface_up() ? 1 : 0,
+                assistant_listen_allowed());
             web_respond(c, 200, "application/json", js, (size_t)n);
+        } else if(strcmp(method, "GET") == 0 && strcmp(path, "/api/settings") == 0) {
+            char js[2048];
+            int n = web_api_settings_json(js, sizeof js);
+            web_respond(c, 200, "application/json", js, (size_t)n);
+        } else if(strcmp("POST", method) == 0 && strcmp(path, "/api/settings") == 0 && body) {
+            int ok = web_save_settings_partial(body, blen);
+            const char * js = ok >= 0 ? "{\"ok\":true}\n" : "{\"ok\":false}\n";
+            web_respond(c, 200, "application/json", js, strlen(js));
+        } else if(strcmp(method, "POST") == 0 && strcmp(path, "/control") == 0 && body) {
+            int ok = web_control(body, blen);
+            const char * js = ok ? "{\"ok\":true}\n" : "{\"ok\":false}\n";
+            web_respond(c, 200, "application/json", js, strlen(js));
         } else {
             web_respond(c, 404, "text/plain; charset=utf-8", "Not found", 9);
         }
@@ -1816,6 +2437,28 @@ static void kyiv_hm(int * hh, int * mm)
     int tot = ((t.tm_hour + off) % 24) * 60 + t.tm_min;
     if(hh) *hh = tot / 60;
     if(mm) *mm = tot % 60;
+}
+
+/* ---- voice assistant enable / schedule (used by web, HA and assistant.c) ---- */
+int assistant_schedule_active(void)
+{
+    int hh = 0, mm = 0;
+    kyiv_hm(&hh, &mm);
+    int now = hh * 60 + mm;
+    int start = settings[S_ASSIST_START].val, end = settings[S_ASSIST_END].val;
+    if(start == end) return 1;               /* 24h */
+    if(start < end) return now >= start && now < end;
+    return now >= start || now < end;        /* window across midnight */
+}
+
+int assistant_mic_enabled(void)
+{
+    return settings[S_ASSIST_ON].val && settings[S_MIC_ON].val;
+}
+
+int assistant_listen_allowed(void)
+{
+    return assistant_mic_enabled() && assistant_schedule_active();
 }
 
 static int kyiv_hour(void)
@@ -2732,6 +3375,25 @@ static void build_overlays(lv_obj_t * scr)
     lv_timer_pause(close_house_timer);
 }
 
+static void mic_icon_update(void)
+{
+    int mic_on = settings[S_MIC_ON].val ? 1 : 0;
+    int assist_on = settings[S_ASSIST_ON].val ? 1 : 0;
+    int mode = !mic_on ? 0 : (assist_on ? 1 : 2);
+    if(mode == mic_icon_mode && lbl_mic_icon) return;
+    mic_icon_mode = mode;
+    const char * glyph = (mode == 0) ? "\uE02B" : "\uE029";
+    uint32_t color = (mode == 0) ? COL_RED : (mode == 1 ? COL_BLUE : COL_GRAY_TEXT);
+    if(lbl_mic_icon) {
+        lv_label_set_text(lbl_mic_icon, glyph);
+        lv_obj_set_style_text_color(lbl_mic_icon, lv_color_hex(color), 0);
+    }
+    if(ss_mic_icon) {
+        lv_label_set_text(ss_mic_icon, glyph);
+        lv_obj_set_style_text_color(ss_mic_icon, lv_color_hex(color), 0);
+    }
+}
+
 /* ---- build UI ---- */
 static void build_ui(void)
 {
@@ -2759,6 +3421,8 @@ static void build_ui(void)
     /* header right: only wifi now (inverter mode moved into the PV pill) */
     lbl_wifi_icon = mk_label(scr, f_icons, COL_GRAY_TEXT, "\uE648");
     lv_obj_align(lbl_wifi_icon, LV_ALIGN_TOP_RIGHT, -16, 8);
+    lbl_mic_icon = mk_label(scr, f_icons, COL_GRAY_TEXT, "\uE029");
+    lv_obj_align(lbl_mic_icon, LV_ALIGN_TOP_RIGHT, -68, 8);
     lv_obj_add_flag(lbl_wifi_icon, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_set_ext_click_area(lbl_wifi_icon, 14);
     lv_obj_add_event_cb(lbl_wifi_icon, wifi_icon_cb, LV_EVENT_CLICKED, NULL);
@@ -2934,6 +3598,11 @@ static void build_ui(void)
     lv_obj_set_style_text_color(ss_clock, lv_color_hex(COL_WHITE), 0);
     lv_label_set_text(ss_clock, "--:--");
     lv_obj_center(ss_clock);
+    ss_mic_icon = lv_label_create(ss_ov);
+    lv_obj_set_style_text_font(ss_mic_icon, f_icons, 0);
+    lv_obj_set_style_text_color(ss_mic_icon, lv_color_hex(COL_GRAY_TEXT), 0);
+    lv_label_set_text(ss_mic_icon, "\uE029");
+    lv_obj_align(ss_mic_icon, LV_ALIGN_TOP_RIGHT, -22, 10);
 
     /* weather at the bottom of the screensaver: icon + temperature + condition */
     ss_weather_row = lv_obj_create(ss_ov);
@@ -2960,6 +3629,8 @@ static void build_ui(void)
     lv_obj_add_flag(ss_weather_row, LV_OBJ_FLAG_HIDDEN);
 
     lv_obj_add_flag(ss_ov, LV_OBJ_FLAG_HIDDEN);
+    build_assistant_overlay();
+    mic_icon_update();
 }
 
 /* ================= sensors: light + presence + backlight ================= */
@@ -3023,7 +3694,7 @@ static int auto_brightness_target(void)
 static void ss_sync(void)
 {
     if(!ss_ov) return;
-    bool show = screen_sleeping && settings[S_SCREENSAVER].val;
+    bool show = screen_sleeping && settings[S_SCREENSAVER].val && !overlay_visible(assist_ov);
     bool hidden = lv_obj_has_flag(ss_ov, LV_OBJ_FLAG_HIDDEN);
     if(show && hidden) { lv_obj_remove_flag(ss_ov, LV_OBJ_FLAG_HIDDEN); lv_obj_move_foreground(ss_ov); }
     else if(!show && !hidden) lv_obj_add_flag(ss_ov, LV_OBJ_FLAG_HIDDEN);
@@ -3032,6 +3703,27 @@ static void ss_sync(void)
 static void sensor_timer_cb(lv_timer_t * t)
 {
     (void)t;
+    /* requests from the web API (HA integration) — executed on the LVGL thread */
+    if(web_theme_mode_dirty) {
+        web_theme_mode_dirty = 0;
+        if(theme_mode == 1) is_dark = false;
+        else if(theme_mode == 2) is_dark = true;
+        else last_auto_dark = -1;
+        apply_theme();
+        update_pv_chart();
+        theme_write_state();
+        if(theme_mode == 0) theme_check_time();
+    }
+    if(web_theme_toggle_req) {
+        web_theme_toggle_req = 0;
+        is_dark = !is_dark;
+        apply_theme();
+        update_pv_chart();
+        if(theme_mode == 0) theme_write_state();
+    }
+    int wake_req = web_wake_req;
+    if(wake_req) { web_wake_req = 0; last_activity = lv_tick_get(); }
+    mic_icon_update();
     /* wifi indicator (blue = connected, grey = not) */
     int wup = wifi_iface_up() ? 1 : 0;
     if(wup != wifi_up) {
@@ -3058,7 +3750,7 @@ static void sensor_timer_cb(lv_timer_t * t)
     lv_indev_t * ind = lv_indev_get_next(NULL);
     int touch = (ind && lv_indev_get_state(ind) == LV_INDEV_STATE_PRESSED) ? 1 : 0;
     if(touch) last_activity = now;
-    if(overlay_visible(battery_overlay) || overlay_visible(home_power_overlay) || overlay_visible(inverter_overlay) || overlay_visible(wifi_overlay) || overlay_visible(light_overlay) || overlay_visible(house_overlay)) last_activity = now;
+    if(overlay_visible(battery_overlay) || overlay_visible(home_power_overlay) || overlay_visible(inverter_overlay) || overlay_visible(wifi_overlay) || overlay_visible(light_overlay) || overlay_visible(house_overlay) || overlay_visible(assist_ov)) last_activity = now;
     if(pres) last_activity = now;
 
     /* sleep state machine */
@@ -3068,7 +3760,7 @@ static void sensor_timer_cb(lv_timer_t * t)
     } else if(!screen_sleeping) {
         uint32_t tmo_ms = (uint32_t)settings[S_PRES_TIMEOUT].val * 1000u;
         if(now - last_activity > tmo_ms) want_sleep = 1;
-    } else if(pres || touch) {
+    } else if(pres || touch || wake_req) {
         want_sleep = 0;
     }
     if(want_sleep && !screen_sleeping) {
@@ -3139,6 +3831,8 @@ int main(int argc, char ** argv)
     f_icons_large = load_font("MaterialSymbolsOutlined.ttf", 48, 24);
     f_icons_huge  = load_font("MaterialSymbolsOutlined.ttf", 80, 8);
     f_ss_clock    = load_font("Inter-SemiBold.ttf", 128, 16);
+    f_assist_status = load_font("Inter-SemiBold.ttf", 40, 64);
+    f_assist_sub    = load_font("Inter-Medium.ttf", 22, 192);
     if(!f_small || !f_title || !f_icons || !f_value) { fprintf(stderr, "fonts failed\n"); return 1; }
     if(!f_small_mode) f_small_mode = f_small;
     if(!f_label) f_label = f_title;
@@ -3147,6 +3841,8 @@ int main(int argc, char ** argv)
     if(!f_icons_large) f_icons_large = f_icons;
     if(!f_icons_huge) f_icons_huge = f_icons_large;
     if(!f_ss_clock) f_ss_clock = f_pct;
+    if(!f_assist_status) f_assist_status = f_title;
+    if(!f_assist_sub) f_assist_sub = f_small;
 
     ha_load_config();
     ents_load();
@@ -3181,9 +3877,11 @@ int main(int argc, char ** argv)
     last_activity = lv_tick_get();
     lv_timer_create(sensor_timer_cb, 500, NULL);
     lv_timer_create(bl_ramp_cb, 25, NULL);
+    lv_timer_create(assist_ui_timer_cb, 40, NULL);
     theme_check_time();
     theme_write_state();
     { pthread_t wt; if(pthread_create(&wt, NULL, web_thread, NULL) == 0) pthread_detach(wt); }
+    if(ha_enabled) assistant_start(ha_host, ha_port, ha_token, wake_host, wake_port);
 
     /* debug: open an overlay right at start (lvgl_hello bms|home|inv) */
     if(argc > 1) {
@@ -3195,6 +3893,10 @@ int main(int argc, char ** argv)
 else if(strcmp(argv[1], "light") == 0) { ha_refresh_light(); ui_update_light(); open_overlay(light_overlay, close_light_timer); }
 else if(strcmp(argv[1], "house") == 0) { open_overlay(house_overlay, close_house_timer); }
         else if(strcmp(argv[1], "anim") == 0) { if(ha_timer) lv_timer_pause(ha_timer); lv_label_set_text(batt_dir_icon, "\uE5D8"); lv_obj_set_style_text_color(batt_dir_icon, lv_color_hex(COL_GREEN), 0); charge_anim_set(true); }
+        else if(strcmp(argv[1], "assist") == 0) { assistant_ui_set_state(ASSIST_UI_LISTENING); assistant_ui_set_heard("Яка зараз погода?"); }
+        else if(strcmp(argv[1], "assist2") == 0) { assistant_ui_set_state(ASSIST_UI_THINKING); assistant_ui_set_heard("Яка зараз погода?"); }
+        else if(strcmp(argv[1], "assist3") == 0) { assistant_ui_set_state(ASSIST_UI_LISTENING); assistant_ui_set_heard("Яка зараз погода?"); assistant_ui_set_answer("Зараз у Києві похмуро, +2 градуси."); assistant_ui_set_state(ASSIST_UI_SPEAKING); }
+        else if(strcmp(argv[1], "assist4") == 0) { assistant_ui_set_state(ASSIST_UI_LISTENING); assistant_ui_set_heard("Не почув, спробуй ще"); assistant_ui_set_state(ASSIST_UI_ERROR); }
     }
 
     while(1) {

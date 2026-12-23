@@ -1,0 +1,77 @@
+"""Number entities for MOES TPP05 Panel settings."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any
+
+from homeassistant.components.number import NumberEntity, NumberEntityDescription, NumberMode
+from homeassistant.core import HomeAssistant
+from homeassistant.helpers.entity_platform import AddEntitiesCallback
+
+from .const import DOMAIN
+from .coordinator import Tpp05Coordinator
+from .entity import Tpp05Entity
+
+
+@dataclass(frozen=True, kw_only=True)
+class Tpp05NumberDescription(NumberEntityDescription):
+    setting_key: str
+
+
+NUMBERS: tuple[Tpp05NumberDescription, ...] = (
+    Tpp05NumberDescription(key="bright_min", setting_key="bright_min",
+                           name="Мінімальна яскравість", icon="mdi:brightness-5",
+                           native_min_value=5, native_max_value=255, native_step=1,
+                           native_unit_of_measurement="", mode=NumberMode.BOX),
+    Tpp05NumberDescription(key="bright_max", setting_key="bright_max",
+                           name="Максимальна яскравість", icon="mdi:brightness-7",
+                           native_min_value=5, native_max_value=255, native_step=1,
+                           native_unit_of_measurement="", mode=NumberMode.BOX),
+    Tpp05NumberDescription(key="presence_dim", setting_key="presence_dim",
+                           name="Яскравість у сні", icon="mdi:brightness-4",
+                           native_min_value=0, native_max_value=128, native_step=1,
+                           native_unit_of_measurement="", mode=NumberMode.BOX),
+    Tpp05NumberDescription(key="presence_timeout", setting_key="presence_timeout",
+                           name="Час без присутності", icon="mdi:timer-outline",
+                           native_min_value=5, native_max_value=3600, native_step=1,
+                           native_unit_of_measurement="s", mode=NumberMode.BOX),
+    Tpp05NumberDescription(key="presence_dist", setting_key="presence_dist",
+                           name="Поріг відстані", icon="mdi:ruler",
+                           native_min_value=200, native_max_value=4000, native_step=10,
+                           native_unit_of_measurement="mm", mode=NumberMode.BOX),
+    Tpp05NumberDescription(key="lux_theme_thresh", setting_key="lux_theme_thresh",
+                           name="Поріг темної теми", icon="mdi:brightness-6",
+                           native_min_value=1, native_max_value=1000, native_step=1,
+                           native_unit_of_measurement="lx", mode=NumberMode.BOX),
+    Tpp05NumberDescription(key="bg_opa_dark", setting_key="bg_opa_dark",
+                           name="Фон: непрозорість (темна тема)", icon="mdi:opacity",
+                           native_min_value=0, native_max_value=100, native_step=1,
+                           native_unit_of_measurement="%", mode=NumberMode.BOX),
+    Tpp05NumberDescription(key="bg_opa_light", setting_key="bg_opa_light",
+                           name="Фон: непрозорість (світла тема)", icon="mdi:opacity",
+                           native_min_value=0, native_max_value=100, native_step=1,
+                           native_unit_of_measurement="%", mode=NumberMode.BOX),
+)
+
+
+async def async_setup_entry(
+    hass: HomeAssistant, entry, async_add_entities: AddEntitiesCallback
+) -> None:
+    coordinator: Tpp05Coordinator = hass.data[DOMAIN][entry.entry_id]
+    async_add_entities(Tpp05Number(coordinator, desc) for desc in NUMBERS)
+
+
+class Tpp05Number(Tpp05Entity, NumberEntity):
+    entity_description: Tpp05NumberDescription
+
+    def __init__(self, coordinator: Tpp05Coordinator, description: Tpp05NumberDescription) -> None:
+        super().__init__(coordinator, description.key)
+        self.entity_description = description
+
+    @property
+    def native_value(self) -> float | None:
+        value = self.coordinator.data["settings"].get(self.entity_description.setting_key)
+        return float(value) if value is not None else None
+
+    async def async_set_native_value(self, value: float) -> None:
+        await self.coordinator.async_set_setting(self.entity_description.setting_key, int(round(value)))
