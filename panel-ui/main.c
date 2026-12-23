@@ -53,7 +53,7 @@ static lv_obj_t *graph_title, *pv_day_lbl, *pv_rem_lbl;
 static lv_obj_t *y_scale_max, *y_scale_mid, *y_scale_zero;
 static lv_obj_t *pv_canvas, *theme_btn, *theme_btn_lbl;
 
-static lv_font_t *f_icons_large, *f_icons_huge;
+static lv_font_t *f_icons_large, *f_icons_huge, *f_ss_clock;
 
 /* wifi / btproxy helpers (defined later, used by the web page above them) */
 typedef struct { char ssid[64]; char block[768]; } wifi_net_t;
@@ -68,6 +68,7 @@ static bool zb_bridge_up(void);
 
 /* ---- overlay widgets ---- */
 static lv_obj_t *battery_overlay, *home_power_overlay, *inverter_overlay;
+static lv_obj_t *ss_ov, *ss_clock;   /* screensaver: dimmed bg + big clock */
 static lv_obj_t *bms_back_btn_lbl, *lbl_bms_title;
 static lv_obj_t *ov_card_cap, *arc_bms_rem, *lbl_bms_rem, *lbl_bms_ah_unit;
 static lv_obj_t *ov_card_p1, *lbl_bms_volts, *lbl_bms_cycles;
@@ -267,7 +268,8 @@ static bool ha_fetch_key(const char * key, char * out, size_t n)
 /* ---------- settings (web-editable, settings.ini) ---------- */
 #define SETTINGS_FILE "/tuya/data/ui/settings.ini"
 enum { S_AUTO_BRIGHT, S_BRIGHT_MIN, S_BRIGHT_MAX, S_PRES_ON, S_PRES_ACTION, S_PRES_DIM,
-       S_PRES_TIMEOUT, S_PRES_DIST, S_LUX_THEME, S_LUX_THRESH, S_BG_OPA_DARK, S_BG_OPA_LIGHT, S_COUNT };
+       S_PRES_TIMEOUT, S_PRES_DIST, S_LUX_THEME, S_LUX_THRESH, S_BG_OPA_DARK, S_BG_OPA_LIGHT,
+       S_SCREENSAVER, S_COUNT };
 
 typedef struct { const char * key; const char * label; const char * hint; int def, val, min, max, kind; } setting_t;
 static setting_t settings[S_COUNT] = {
@@ -283,6 +285,7 @@ static setting_t settings[S_COUNT] = {
     {"lux_theme_thresh",  "Поріг темної теми, lx", "",                                            5, 5, 1, 1000, 1},
     {"bg_opa_dark",       "Фон: непрозорість, темна тема", "% (0 — фон не видно, 100 — повністю)", 100, 100, 0, 100, 1},
     {"bg_opa_light",      "Фон: непрозорість, світла тема", "% (0 — фон не видно, 100 — повністю)", 44, 44, 0, 100, 1},
+    {"screensaver",       "Скрінсейвер", "коли екран спить — притемнений фон + годинник по центру (замість тьмяного дашборда)", 1, 1, 0, 1, 0},
 };
 
 static void settings_load(void)
@@ -2404,6 +2407,26 @@ static void build_ui(void)
     lv_obj_add_event_cb(theme_btn, theme_btn_cb, LV_EVENT_CLICKED, NULL);
 
     build_overlays(scr);
+
+    /* screensaver overlay (top layer): dimmed background image + big centred clock */
+    ss_ov = lv_obj_create(lv_layer_top());
+    lv_obj_remove_style_all(ss_ov);
+    lv_obj_set_pos(ss_ov, 0, 0);
+    lv_obj_set_size(ss_ov, UI_W, UI_H);
+    lv_obj_set_style_bg_color(ss_ov, lv_color_hex(0x000000), 0);
+    lv_obj_set_style_bg_opa(ss_ov, LV_OPA_COVER, 0);
+    if(bg_loaded) {
+        lv_obj_set_style_bg_image_src(ss_ov, &bg_dsc, 0);
+        lv_obj_set_style_bg_image_opa(ss_ov, 150, 0);   /* dimmed background */
+    }
+    lv_obj_remove_flag(ss_ov, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_remove_flag(ss_ov, LV_OBJ_FLAG_CLICKABLE);
+    ss_clock = lv_label_create(ss_ov);
+    lv_obj_set_style_text_font(ss_clock, f_ss_clock, 0);
+    lv_obj_set_style_text_color(ss_clock, lv_color_hex(COL_WHITE), 0);
+    lv_label_set_text(ss_clock, "--:--");
+    lv_obj_center(ss_clock);
+    lv_obj_add_flag(ss_ov, LV_OBJ_FLAG_HIDDEN);
 }
 
 /* ================= sensors: light + presence + backlight ================= */
@@ -2464,6 +2487,15 @@ static int auto_brightness_target(void)
     return v;
 }
 
+static void ss_sync(void)
+{
+    if(!ss_ov) return;
+    bool show = screen_sleeping && settings[S_SCREENSAVER].val;
+    bool hidden = lv_obj_has_flag(ss_ov, LV_OBJ_FLAG_HIDDEN);
+    if(show && hidden) { lv_obj_remove_flag(ss_ov, LV_OBJ_FLAG_HIDDEN); lv_obj_move_foreground(ss_ov); }
+    else if(!show && !hidden) lv_obj_add_flag(ss_ov, LV_OBJ_FLAG_HIDDEN);
+}
+
 static void sensor_timer_cb(lv_timer_t * t)
 {
     (void)t;
@@ -2508,13 +2540,16 @@ static void sensor_timer_cb(lv_timer_t * t)
     }
     if(want_sleep && !screen_sleeping) {
         pre_sleep_brightness = bl_target >= 0 ? bl_target : (backlight_now >= 0 ? backlight_now : settings[S_BRIGHT_MAX].val);
-        backlight_go(settings[S_PRES_ACTION].val == 1 ? 0 : settings[S_PRES_DIM].val);   /* fade out */
+        /* screensaver needs to stay visible: always dim, never turn the panel fully off */
+        if(settings[S_SCREENSAVER].val) backlight_go(settings[S_PRES_DIM].val);
+        else backlight_go(settings[S_PRES_ACTION].val == 1 ? 0 : settings[S_PRES_DIM].val);   /* fade out */
         screen_sleeping = 1;
     } else if(!want_sleep && screen_sleeping) {
         screen_sleeping = 0;
         backlight_go(settings[S_AUTO_BRIGHT].val ? auto_brightness_target() : pre_sleep_brightness);   /* fade in */
         if(touch && ind) lv_indev_wait_release(ind);   /* swallow the wake tap */
     }
+    ss_sync();
 
     /* auto brightness while awake: only set the target, the 25 ms ramp smooths it */
     if(!screen_sleeping && settings[S_AUTO_BRIGHT].val) backlight_go(auto_brightness_target());
@@ -2525,7 +2560,11 @@ static void sensor_timer_cb(lv_timer_t * t)
         char cbuf[8];
         if(time_known) { int hh, mm; kyiv_hm(&hh, &mm); snprintf(cbuf, sizeof cbuf, "%02d:%02d", hh, mm); }
         else snprintf(cbuf, sizeof cbuf, "--:--");
-        if(strcmp(cbuf, last_clock) != 0) { strcpy(last_clock, cbuf); lv_label_set_text(title_label, cbuf); }
+        if(strcmp(cbuf, last_clock) != 0) {
+            strcpy(last_clock, cbuf);
+            lv_label_set_text(title_label, cbuf);
+            if(ss_clock) lv_label_set_text(ss_clock, cbuf);
+        }
     }
 
     theme_check_time();
@@ -2554,6 +2593,7 @@ int main(int argc, char ** argv)
     f_batt_dir   = load_font("MaterialSymbolsOutlined.ttf", 76, 8);
     f_icons_large = load_font("MaterialSymbolsOutlined.ttf", 48, 24);
     f_icons_huge  = load_font("MaterialSymbolsOutlined.ttf", 80, 8);
+    f_ss_clock    = load_font("Inter-SemiBold.ttf", 128, 16);
     if(!f_small || !f_title || !f_icons || !f_value) { fprintf(stderr, "fonts failed\n"); return 1; }
     if(!f_small_mode) f_small_mode = f_small;
     if(!f_label) f_label = f_title;
@@ -2561,6 +2601,7 @@ int main(int argc, char ** argv)
     if(!f_batt_dir) f_batt_dir = f_icons;
     if(!f_icons_large) f_icons_large = f_icons;
     if(!f_icons_huge) f_icons_huge = f_icons_large;
+    if(!f_ss_clock) f_ss_clock = f_pct;
 
     ha_load_config();
     ents_load();
