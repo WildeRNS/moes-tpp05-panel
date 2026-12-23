@@ -1388,6 +1388,52 @@ static void theme_btn_cb(lv_event_t * e);
 static void update_pv_chart(void);
 
 /* ---- theme ---- */
+/* overlays (opened by tapping) follow the current theme: light = light background + white cards + black text */
+static void theme_walk(lv_obj_t * root, bool dark)
+{
+    uint32_t cnt = lv_obj_get_child_count(root);
+    for(uint32_t i = 0; i < cnt; i++) {
+        lv_obj_t * o = lv_obj_get_child(root, i);
+        if(lv_obj_check_type(o, &lv_label_class)) {
+            if(lv_color_eq(lv_obj_get_style_text_color(o, 0), lv_color_hex(COL_WHITE)))
+                lv_obj_set_style_text_color(o, lv_color_hex(dark ? COL_WHITE : COL_BLACK), 0);
+        } else if(lv_obj_check_type(o, &lv_obj_class)) {
+            lv_color_t bg = lv_obj_get_style_bg_color(o, 0);
+            if(lv_color_eq(bg, lv_color_hex(COL_PILL_BG_D)) || lv_color_eq(bg, lv_color_hex(COL_WHITE))) {
+                lv_obj_set_style_bg_color(o, lv_color_hex(dark ? COL_PILL_BG_D : COL_WHITE), 0);
+                lv_obj_set_style_bg_opa(o, dark ? LV_OPA_COVER : 204, 0);
+            }
+            lv_color_t bc = lv_obj_get_style_border_color(o, 0);
+            if(lv_color_eq(bc, lv_color_hex(COL_PILL_BRD_D)) || lv_color_eq(bc, lv_color_hex(COL_GRAY_BORDER)))
+                lv_obj_set_style_border_color(o, lv_color_hex(dark ? COL_PILL_BRD_D : COL_GRAY_BORDER), 0);
+        } else if(lv_obj_check_type(o, &lv_arc_class)) {
+            lv_obj_set_style_arc_color(o, lv_color_hex(dark ? 0x555555 : 0xD9D9D9), LV_PART_MAIN);
+        }
+        theme_walk(o, dark);
+    }
+}
+
+static void theme_overlay(lv_obj_t * ov, bool dark)
+{
+    if(!ov) return;
+    if(dark) {
+        lv_obj_set_style_bg_color(ov, lv_color_hex(COL_BLACK), 0);
+        lv_obj_set_style_bg_opa(ov, LV_OPA_90, 0);
+        lv_obj_set_style_bg_image_src(ov, NULL, 0);
+    } else {
+        lv_obj_set_style_bg_color(ov, lv_color_hex(COL_GRAY_LIGHT), 0);
+        lv_obj_set_style_bg_opa(ov, LV_OPA_COVER, 0);
+        if(bg_loaded) {
+            int pct = settings[S_BG_OPA_LIGHT].val;
+            if(pct < 0) pct = 0;
+            if(pct > 100) pct = 100;
+            lv_obj_set_style_bg_image_src(ov, &bg_dsc, 0);
+            lv_obj_set_style_bg_image_opa(ov, (lv_opa_t)((pct * 255 + 50) / 100), 0);
+        } else lv_obj_set_style_bg_image_src(ov, NULL, 0);
+    }
+    theme_walk(ov, dark);
+}
+
 static void apply_theme(void)
 {
     bool dark = is_dark;
@@ -1431,6 +1477,11 @@ static void apply_theme(void)
 
     lv_obj_set_style_text_color(theme_btn_lbl, lv_color_hex(text_primary), 0);
     lv_label_set_text(theme_btn_lbl, dark ? "\uE518" : "\uE51C");
+
+    theme_overlay(battery_overlay, dark);
+    theme_overlay(home_power_overlay, dark);
+    theme_overlay(inverter_overlay, dark);
+    theme_overlay(wifi_overlay, dark);
 }
 
 static void theme_btn_cb(lv_event_t * e)
@@ -2070,30 +2121,30 @@ static void build_overlays(lv_obj_t * scr)
     lbl_bms_ah_unit = mk_label(arc_bms_rem, f_small, COL_WHITE, "А/г");
     lv_obj_align(lbl_bms_ah_unit, LV_ALIGN_CENTER, 0, 24);
 
-    ov_card_p1 = ov_card(battery_overlay, 8, 292, 224, 100);
+    ov_card_p1 = ov_card(battery_overlay, 8, 292, 224, 124);
     lbl_bms_volts = mk_label(ov_card_p1, f_small, COL_WHITE, "Напруга: -- В");
-    lv_obj_set_pos(lbl_bms_volts, 8, 8);
+    lv_obj_set_pos(lbl_bms_volts, 8, 14);
     lbl_bms_cycles = mk_label(ov_card_p1, f_small, COL_WHITE, "Цикли: --");
-    lv_obj_set_pos(lbl_bms_cycles, 8, 52);
+    lv_obj_set_pos(lbl_bms_cycles, 8, 78);
 
-    ov_card_p2 = ov_card(battery_overlay, 248, 292, 224, 100);
+    ov_card_p2 = ov_card(battery_overlay, 248, 292, 224, 124);
     lbl_bms_max_cell = mk_label(ov_card_p2, f_small, COL_WHITE, "Макс: -- В");
-    lv_obj_set_pos(lbl_bms_max_cell, 8, 8);
+    lv_obj_set_pos(lbl_bms_max_cell, 8, 14);
     lbl_bms_min_cell = mk_label(ov_card_p2, f_small, COL_WHITE, "Мін: -- В");
-    lv_obj_set_pos(lbl_bms_min_cell, 8, 52);
+    lv_obj_set_pos(lbl_bms_min_cell, 8, 78);
 
-    ov_card_p3 = ov_card(battery_overlay, 8, 400, 464, 100);
+    ov_card_p3 = ov_card(battery_overlay, 8, 424, 464, 108);
     lbl_bms_avg_cell = mk_label(ov_card_p3, f_small, COL_WHITE, "Серед.: -- В");
-    lv_obj_set_pos(lbl_bms_avg_cell, 8, 24);
+    lv_obj_set_pos(lbl_bms_avg_cell, 8, 30);
     lbl_bms_delta = mk_label(ov_card_p3, f_small, COL_WHITE, "Дельта: -- В");
-    lv_obj_set_pos(lbl_bms_delta, 232, 24);
+    lv_obj_set_pos(lbl_bms_delta, 232, 30);
 
-    ov_card_status = ov_card(battery_overlay, 8, 508, 464, 100);
+    ov_card_status = ov_card(battery_overlay, 8, 540, 464, 132);
     lbl_bms_prot = mk_label(ov_card_status, f_small, COL_WHITE, "BMS: --");
-    lv_obj_set_pos(lbl_bms_prot, 8, 8);
+    lv_obj_set_pos(lbl_bms_prot, 8, 16);
     lv_obj_set_width(lbl_bms_prot, 448);
     lbl_bms_bal = mk_label(ov_card_status, f_small, COL_WHITE, "Балансування: -");
-    lv_obj_set_pos(lbl_bms_bal, 8, 52);
+    lv_obj_set_pos(lbl_bms_bal, 8, 80);
     lv_obj_set_width(lbl_bms_bal, 448);
 
     /* ===== HOME POWER ===== */
@@ -2126,7 +2177,7 @@ static void build_overlays(lv_obj_t * scr)
     lv_obj_set_style_text_align(lbl_inv220_unavail, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_add_flag(lbl_inv220_unavail, LV_OBJ_FLAG_HIDDEN);
 
-    ov_card_h_p2 = ov_card(home_power_overlay, 8, 208, 464, 208);
+    ov_card_h_p2 = ov_card(home_power_overlay, 8, 212, 464, 236);
     lv_obj_t * l3 = mk_label(ov_card_h_p2, f_small, COL_WHITE, "Вхідна напруга");
     lv_obj_set_pos(l3, 8, 4);
     arc_gr2pw_volt = mk_arc(ov_card_h_p2, 8, 40, 80, COL_ORANGE);
@@ -2142,84 +2193,84 @@ static void build_overlays(lv_obj_t * scr)
     lbl_1din_volt = mk_label(ov_card_h_p2, f_value, COL_WHITE, "-- В");
     lv_obj_set_pos(lbl_1din_volt, 324, 60);
     lbl_daily_en = mk_label(ov_card_h_p2, f_small, COL_WHITE, "Спожито за день: -- кВ.год");
-    lv_obj_set_pos(lbl_daily_en, 16, 128);
+    lv_obj_set_pos(lbl_daily_en, 16, 132);
     lbl_monthly_en = mk_label(ov_card_h_p2, f_small, COL_WHITE, "Спожито за місяць: -- кВ.год");
-    lv_obj_set_pos(lbl_monthly_en, 16, 168);
+    lv_obj_set_pos(lbl_monthly_en, 16, 192);
 
-    ov_card_h_p3 = ov_card(home_power_overlay, 8, 420, 464, 208);
+    ov_card_h_p3 = ov_card(home_power_overlay, 8, 456, 464, 224);
     lbl_forecast_title = mk_label(ov_card_h_p3, f_label, COL_WHITE, "Прогноз споживання (кВ.год)");
     lv_obj_set_pos(lbl_forecast_title, 0, 8);
     lv_obj_set_width(lbl_forecast_title, 464);
     lv_obj_set_style_text_align(lbl_forecast_title, LV_TEXT_ALIGN_CENTER, 0);
     lbl_forecast_row1 = mk_label(ov_card_h_p3, f_small, COL_WHITE, "Сьогодні: --.-- | Завтра: --.--");
-    lv_obj_set_pos(lbl_forecast_row1, 0, 52);
+    lv_obj_set_pos(lbl_forecast_row1, 0, 56);
     lv_obj_set_width(lbl_forecast_row1, 464);
     lv_obj_set_style_text_align(lbl_forecast_row1, LV_TEXT_ALIGN_CENTER, 0);
     lbl_forecast_row2 = mk_label(ov_card_h_p3, f_small, COL_WHITE, "Сер. споживання: --.--");
-    lv_obj_set_pos(lbl_forecast_row2, 0, 96);
+    lv_obj_set_pos(lbl_forecast_row2, 0, 116);
     lv_obj_set_width(lbl_forecast_row2, 464);
     lv_obj_set_style_text_align(lbl_forecast_row2, LV_TEXT_ALIGN_CENTER, 0);
     lbl_forecast_row3 = mk_label(ov_card_h_p3, f_small, COL_WHITE, "Сер. генерація СЕС: --.--");
-    lv_obj_set_pos(lbl_forecast_row3, 0, 140);
+    lv_obj_set_pos(lbl_forecast_row3, 0, 176);
     lv_obj_set_width(lbl_forecast_row3, 464);
     lv_obj_set_style_text_align(lbl_forecast_row3, LV_TEXT_ALIGN_CENTER, 0);
 
     /* ===== INVERTER ===== */
     inverter_overlay = make_overlay(scr, "Інвертор", &inverter_back_btn_lbl, &lbl_inverter_title);
 
-    ov_card_inv_status = ov_card(inverter_overlay, 8, 92, 464, 188);
+    ov_card_inv_status = ov_card(inverter_overlay, 8, 92, 464, 200);
     lv_obj_t * s1 = mk_label(ov_card_inv_status, f_label, COL_WHITE, "Режим:");
-    lv_obj_set_pos(s1, 8, 4);
+    lv_obj_set_pos(s1, 8, 8);
     lbl_inv_site_mode = mk_label(ov_card_inv_status, f_small, COL_WHITE, "--");
-    lv_obj_set_pos(lbl_inv_site_mode, 124, 4);
+    lv_obj_set_pos(lbl_inv_site_mode, 124, 8);
     lv_obj_set_width(lbl_inv_site_mode, 320);
     lv_obj_t * s2 = mk_label(ov_card_inv_status, f_label, COL_WHITE, "Статус:");
-    lv_obj_set_pos(s2, 8, 68);
+    lv_obj_set_pos(s2, 8, 88);
     lbl_inv_power_flow = mk_label(ov_card_inv_status, f_small, COL_WHITE, "--");
-    lv_obj_set_pos(lbl_inv_power_flow, 8, 100);
+    lv_obj_set_pos(lbl_inv_power_flow, 8, 136);
     lv_obj_set_width(lbl_inv_power_flow, 448);
 
-    ov_card_inv_warn = ov_card(inverter_overlay, 8, 288, 464, 104);
+    ov_card_inv_warn = ov_card(inverter_overlay, 8, 300, 464, 112);
     lbl_inv_warning_icon = mk_label(ov_card_inv_warn, f_icons_large, COL_GREEN, "\uE5CA");
-    lv_obj_set_pos(lbl_inv_warning_icon, 4, 20);
+    lv_obj_set_pos(lbl_inv_warning_icon, 4, 24);
     lv_obj_set_width(lbl_inv_warning_icon, 80);
     lv_obj_set_style_text_align(lbl_inv_warning_icon, LV_TEXT_ALIGN_CENTER, 0);
     lbl_inv_alarm_context = mk_label(ov_card_inv_warn, f_small, COL_WHITE, "Немає проблем");
-    lv_obj_set_pos(lbl_inv_alarm_context, 88, 8);
+    lv_obj_set_pos(lbl_inv_alarm_context, 88, 14);
     lv_obj_set_width(lbl_inv_alarm_context, 360);
     lbl_inv_warning_details = mk_label(ov_card_inv_warn, f_small_mode, COL_WHITE, "Все працює стабільно");
-    lv_obj_set_pos(lbl_inv_warning_details, 88, 48);
+    lv_obj_set_pos(lbl_inv_warning_details, 88, 62);
     lv_obj_set_width(lbl_inv_warning_details, 360);
 
-    ov_card_inv_pv = ov_card(inverter_overlay, 8, 400, 464, 108);
+    ov_card_inv_pv = ov_card(inverter_overlay, 8, 420, 464, 128);
     lbl_inv_pv1_power = mk_label(ov_card_inv_pv, f_small, COL_WHITE, "PV1: -- Вт");
-    lv_obj_set_pos(lbl_inv_pv1_power, 12, 12);
+    lv_obj_set_pos(lbl_inv_pv1_power, 12, 14);
     lv_obj_set_width(lbl_inv_pv1_power, 220);
     lbl_inv_pv2_power = mk_label(ov_card_inv_pv, f_small, COL_WHITE, "PV2: -- Вт");
-    lv_obj_set_pos(lbl_inv_pv2_power, 236, 12);
+    lv_obj_set_pos(lbl_inv_pv2_power, 236, 14);
     lv_obj_set_width(lbl_inv_pv2_power, 220);
     lbl_inv_pv1_voltage = mk_label(ov_card_inv_pv, f_small, COL_WHITE, "-- В");
-    lv_obj_set_pos(lbl_inv_pv1_voltage, 12, 56);
+    lv_obj_set_pos(lbl_inv_pv1_voltage, 12, 74);
     lv_obj_set_width(lbl_inv_pv1_voltage, 220);
     lbl_inv_pv2_voltage = mk_label(ov_card_inv_pv, f_small, COL_WHITE, "-- В");
-    lv_obj_set_pos(lbl_inv_pv2_voltage, 236, 56);
+    lv_obj_set_pos(lbl_inv_pv2_voltage, 236, 74);
     lv_obj_set_width(lbl_inv_pv2_voltage, 220);
 
-    ov_card_inv_gen = ov_card(inverter_overlay, 8, 516, 464, 108);
+    ov_card_inv_gen = ov_card(inverter_overlay, 8, 556, 464, 128);
     lv_obj_t * g1 = mk_label(ov_card_inv_gen, f_small, COL_WHITE, "Всього за день:");
-    lv_obj_set_pos(g1, 12, 12);
+    lv_obj_set_pos(g1, 12, 14);
     lbl_inv_pv_gen_day = mk_label(ov_card_inv_gen, f_small, COL_WHITE, "-- кВт·год");
-    lv_obj_set_pos(lbl_inv_pv_gen_day, 240, 12);
+    lv_obj_set_pos(lbl_inv_pv_gen_day, 240, 14);
     lv_obj_set_width(lbl_inv_pv_gen_day, 200);
     lv_obj_t * g2 = mk_label(ov_card_inv_gen, f_small, COL_WHITE, "PV1:");
-    lv_obj_set_pos(g2, 12, 56);
+    lv_obj_set_pos(g2, 12, 74);
     lbl_inv_pv1_gen_day = mk_label(ov_card_inv_gen, f_small, COL_WHITE, "-- кВт");
-    lv_obj_set_pos(lbl_inv_pv1_gen_day, 80, 56);
+    lv_obj_set_pos(lbl_inv_pv1_gen_day, 80, 74);
     lv_obj_set_width(lbl_inv_pv1_gen_day, 160);
     lv_obj_t * g3 = mk_label(ov_card_inv_gen, f_small, COL_WHITE, "PV2:");
-    lv_obj_set_pos(g3, 240, 56);
+    lv_obj_set_pos(g3, 240, 74);
     lbl_inv_pv2_gen_day = mk_label(ov_card_inv_gen, f_small, COL_WHITE, "-- кВт");
-    lv_obj_set_pos(lbl_inv_pv2_gen_day, 308, 56);
+    lv_obj_set_pos(lbl_inv_pv2_gen_day, 308, 74);
     lv_obj_set_width(lbl_inv_pv2_gen_day, 150);
 
     /* ===== WIFI ===== */
@@ -2231,23 +2282,23 @@ static void build_overlays(lv_obj_t * scr)
     lbl_wifi_state = mk_label(cw1, f_small, COL_GRAY_TEXT, "…");
     lv_obj_set_pos(lbl_wifi_state, 16, 76);
 
-    lv_obj_t * cw2 = ov_card(wifi_overlay, 8, 248, 464, 300);
+    lv_obj_t * cw2 = ov_card(wifi_overlay, 8, 240, 464, 320);
     lbl_wifi_ip = mk_label(cw2, f_small, COL_WHITE, "IP: —");
-    lv_obj_set_pos(lbl_wifi_ip, 12, 14);
+    lv_obj_set_pos(lbl_wifi_ip, 12, 16);
     lbl_wifi_gw = mk_label(cw2, f_small, COL_WHITE, "Шлюз: —");
-    lv_obj_set_pos(lbl_wifi_gw, 12, 62);
+    lv_obj_set_pos(lbl_wifi_gw, 12, 80);
     lbl_wifi_sig = mk_label(cw2, f_small, COL_WHITE, "Сигнал: —");
-    lv_obj_set_pos(lbl_wifi_sig, 12, 110);
+    lv_obj_set_pos(lbl_wifi_sig, 12, 144);
     lbl_wifi_link = mk_label(cw2, f_small, COL_WHITE, "З'єднання: —");
-    lv_obj_set_pos(lbl_wifi_link, 12, 158);
+    lv_obj_set_pos(lbl_wifi_link, 12, 208);
     lbl_wifi_mac = mk_label(cw2, f_small, COL_WHITE, "MAC: —");
-    lv_obj_set_pos(lbl_wifi_mac, 12, 206);
+    lv_obj_set_pos(lbl_wifi_mac, 12, 272);
 
-    lv_obj_t * cw3 = ov_card(wifi_overlay, 8, 564, 464, 118);
+    lv_obj_t * cw3 = ov_card(wifi_overlay, 8, 568, 464, 132);
     lv_obj_t * wh1 = mk_label(cw3, f_small, COL_GRAY_TEXT, "Змінити мережу / пароль:");
-    lv_obj_set_pos(wh1, 12, 12);
+    lv_obj_set_pos(wh1, 12, 14);
     lv_obj_t * wh2 = mk_label(cw3, f_small, COL_WHITE, "http://192.168.5.140:8080");
-    lv_obj_set_pos(wh2, 12, 56);
+    lv_obj_set_pos(wh2, 12, 78);
 
     /* ===== main-screen hooks ===== */    lv_obj_add_event_cb(battery_card, battery_card_cb, LV_EVENT_CLICKED, NULL);
     lv_obj_add_event_cb(pill_home, pill_home_cb, LV_EVENT_CLICKED, NULL);
