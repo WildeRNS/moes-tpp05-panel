@@ -151,9 +151,10 @@ scp assets/bg.bin root@<ip>:/tuya/data/ui/bg.bin     # 644; застосуєть
 
 Точний розмір — **480×854** (пропорція 0.562:1); більше можна, скрипт сам кадрує по центру
 (cover). `assets/bg-source.png` — оригінал 480×854. У темній темі фон малюється з повною
-непрозорістю (`LV_OPA_COVER`), у світлій — `LV_OPA 112` (~44%) поверх `#FAFAFA`: бірюзові
-трикутники добре видно, чорний текст лишається контрастним. Без `bg.bin` працює як раніше
-(плаский фон).
+непрозорістю, у світлій — 44% поверх `#FAFAFA` (за замовчуванням; бірюзові трикутники
+видно, чорний текст контрастний). Обидва значення задаються окремо у веб-панелі —
+`bg_opa_dark` / `bg_opa_light` (0–100 %, застосовується за ~5 с, без перезапуску). Без `bg.bin`
+працює як раніше (плаский фон).
 
 ## Датчики й пороги
 
@@ -162,7 +163,9 @@ scp assets/bg.bin root@<ip>:/tuya/data/ui/bg.bin     # 644; застосуєть
 яскравість, 1=вимкнути підсвітку), `presence_dim`, `presence_timeout` (с), `presence_dist` (мм, сирий
 ToF: присутній, якщо `0 < dist < presence_dist`), `lux_theme`, `lux_theme_thresh` (lux).
 Сира освітленість — `in_illuminance_raw × in_illuminance_scale (0.025)` ([sysfs IIO](https://docs.kernel.org/driver-api/iio/)),
-ToF — `in_distance_raw` (scale 1, мм). Пробудження по дотику не «продавлює» кнопку
+ToF — `in_distance_raw` (scale 1, мм). `bg_opa_dark`, `bg_opa_light` — непрозорість фонового
+зображення у % для темної/світлої теми (0 — фон не видно, 100 — повністю; за замовчуванням 100 / 44).
+Пробудження по дотику не «продавлює» кнопку
 (`lv_indev_wait_release`). `GET /state` → `{"lux":…,"distance_mm":…,"presence":0|1,"brightness":…,"sleeping":…,"dark":…,"theme_mode":…,"ha_fail":…}` —
 можна вішати як HA REST-сенсори.
 

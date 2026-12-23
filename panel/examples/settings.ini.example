@@ -8,3 +8,5 @@ presence_timeout=60
 presence_dist=1500
 lux_theme=1
 lux_theme_thresh=5
+bg_opa_dark=100
+bg_opa_light=44

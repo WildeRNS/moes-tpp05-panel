@@ -170,6 +170,7 @@ static int  ha_fail = 0;
 static lv_timer_t * ha_timer = NULL;
 
 static volatile int ents_dirty = 0;
+static volatile int settings_dirty = 0;
 static int theme_mode = 0;   /* 0 auto, 1 light, 2 dark */
 
 /* ---------- entity map (editable via web panel) ---------- */
@@ -255,6 +256,7 @@ static void ents_load(void)
 }
 
 static bool ha_fetch_state(const char * entity, char * out, size_t n);
+static void apply_theme(void);
 static bool ha_fetch_key(const char * key, char * out, size_t n)
 {
     const char * e = ENT(key);
@@ -265,7 +267,7 @@ static bool ha_fetch_key(const char * key, char * out, size_t n)
 /* ---------- settings (web-editable, settings.ini) ---------- */
 #define SETTINGS_FILE "/tuya/data/ui/settings.ini"
 enum { S_AUTO_BRIGHT, S_BRIGHT_MIN, S_BRIGHT_MAX, S_PRES_ON, S_PRES_ACTION, S_PRES_DIM,
-       S_PRES_TIMEOUT, S_PRES_DIST, S_LUX_THEME, S_LUX_THRESH, S_COUNT };
+       S_PRES_TIMEOUT, S_PRES_DIST, S_LUX_THEME, S_LUX_THRESH, S_BG_OPA_DARK, S_BG_OPA_LIGHT, S_COUNT };
 
 typedef struct { const char * key; const char * label; const char * hint; int def, val, min, max, kind; } setting_t;
 static setting_t settings[S_COUNT] = {
@@ -279,6 +281,8 @@ static setting_t settings[S_COUNT] = {
     {"presence_dist",     "Поріг відстані, мм", "ближче порогу = людина поруч",               1500, 1500, 200, 4000, 1},
     {"lux_theme",         "Темна тема за освітленістю", "темна, коли lux нижче порогу",           1, 1, 0, 1, 0},
     {"lux_theme_thresh",  "Поріг темної теми, lx", "",                                            5, 5, 1, 1000, 1},
+    {"bg_opa_dark",       "Фон: непрозорість, темна тема", "% (0 — фон не видно, 100 — повністю)", 100, 100, 0, 100, 1},
+    {"bg_opa_light",      "Фон: непрозорість, світла тема", "% (0 — фон не видно, 100 — повністю)", 44, 44, 0, 100, 1},
 };
 
 static void settings_load(void)
@@ -639,6 +643,7 @@ fail:
 static void ha_timer_cb(lv_timer_t * t)
 {
     if(ents_dirty) { ents_dirty = 0; ents_load(); }
+    if(settings_dirty) { settings_dirty = 0; apply_theme(); }   /* e.g. bg opacity changed in web UI */
     theme_check_time();
     ha_refresh();
     lv_timer_set_period(t, ha_fail ? 15000 : 5000);
@@ -987,6 +992,7 @@ static int web_save_settings(const char * body, size_t blen)
     fclose(f);
     chmod(SETTINGS_FILE ".tmp", 0600);
     rename(SETTINGS_FILE ".tmp", SETTINGS_FILE);
+    settings_dirty = 1;
     return 1;
 }
 
@@ -1389,9 +1395,12 @@ static void apply_theme(void)
 
     lv_obj_t * scr = lv_screen_active();
     lv_obj_set_style_bg_color(scr, lv_color_hex(dark ? COL_BLACK : COL_GRAY_LIGHT), 0);
-    if(bg_loaded) {             /* bg.bin (RGB565 480x854); light theme only hints at it */
+    if(bg_loaded) {             /* bg.bin (RGB565 480x854); opacity per theme from settings */
+        int pct = dark ? settings[S_BG_OPA_DARK].val : settings[S_BG_OPA_LIGHT].val;
+        if(pct < 0) pct = 0;
+        if(pct > 100) pct = 100;
         lv_obj_set_style_bg_image_src(scr, &bg_dsc, 0);
-        lv_obj_set_style_bg_image_opa(scr, dark ? LV_OPA_COVER : 112, 0);  /* light: visible but pale */
+        lv_obj_set_style_bg_image_opa(scr, (lv_opa_t)((pct * 255 + 50) / 100), 0);
     }
     lv_obj_set_style_text_color(title_label, lv_color_hex(text_primary), 0);
     lv_obj_set_style_text_color(graph_title, lv_color_hex(text_primary), 0);
