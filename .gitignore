@@ -1,0 +1,20 @@
+# build output
+build/
+*.o
+lvgl-9.2.2/
+lvgl*/
+
+# runtime configs with secrets (keep only *.example)
+config.ini
+entities.ini
+settings.ini
+btproxy.conf
+wpa*.conf*
+*.bak
+*.log
+wifi_scan.txt
+
+# keys / signing
+*.key
+*.pem
+*.ed25519

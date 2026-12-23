@@ -1,0 +1,2504 @@
+/* Solar dashboard for MOES TPP05 (480x854, LVGL 9.2, fbdev + evdev)
+ * Layout/logic ported from the user's ESPHome CYD YAML (240x320 -> scaled x2 + reflow).
+ */
+#include "lvgl.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <math.h>
+#include <stdbool.h>
+#include <unistd.h>
+#include <sys/socket.h>
+#include <netdb.h>
+#include <netinet/in.h>
+#include <sys/time.h>
+#include <stdarg.h>
+#include <pthread.h>
+#include <time.h>
+#include <sys/stat.h>
+#include <net/if.h>
+#include <sys/ioctl.h>
+#include <arpa/inet.h>
+
+/* ---- palette (from yaml) ---- */
+#define COL_BLACK        0x000000
+#define COL_WHITE        0xFFFFFF
+#define COL_GREEN        0x1A9C4B
+#define COL_RED          0xE53935
+#define COL_YELLOW       0xE08A1E
+#define COL_ORANGE       0xFFA800
+#define COL_GRAY_LIGHT   0xFAFAFA
+#define COL_GRAY_BORDER  0xE0E0E0
+#define COL_GRAY_TEXT    0x757575
+#define COL_CARD_BG_L    0xE8FCEF
+#define COL_CARD_BG_D    0x1A2E22
+#define COL_PILL_BG_D    0x222222
+#define COL_PILL_BRD_D   0x444444
+#define COL_BLUE         0x2196F3
+
+#define FONT_DIR "/tuya/data/ui/fonts/"
+
+/* ---- fonts (tiny_ttf) ---- */
+static lv_font_t *f_small, *f_small_mode, *f_label, *f_value, *f_pct, *f_title, *f_icons, *f_batt_dir;
+
+/* ---- widgets ---- */
+static lv_obj_t *title_label, *status_label, *lbl_main_warning_icon, *lbl_wifi_icon;
+static lv_obj_t *battery_card, *batt_dir_icon, *pct_label, *batt_voltage_lbl, *batt_power_lbl,
+                 *battery_bar, *time_info_label;
+static lv_obj_t *pill_home, *pill_pv, *pill_batt;
+static lv_obj_t *home_arc, *home_icon_lbl, *home_value;
+static lv_obj_t *pv_arc, *pv_icon_lbl, *pv_value;
+static lv_obj_t *batt_arc, *batt_icon_lbl, *batt_val_card;
+static lv_obj_t *graph_title, *pv_day_lbl, *pv_rem_lbl;
+static lv_obj_t *y_scale_max, *y_scale_mid, *y_scale_zero;
+static lv_obj_t *pv_canvas, *theme_btn, *theme_btn_lbl;
+
+static lv_font_t *f_icons_large, *f_icons_huge;
+
+/* wifi / btproxy helpers (defined later, used by the web page above them) */
+typedef struct { char ssid[64]; char block[768]; } wifi_net_t;
+typedef struct {
+    int enabled, mdns, avoid_wifi, port;
+    char name[40], area[40], enc[80];
+} btp_cfg_t;
+static int wifi_read_nets(const char * path, wifi_net_t * out, int maxn);
+static void btp_cfg_load(btp_cfg_t * c);
+static bool btp_running(void);
+static bool zb_bridge_up(void);
+
+/* ---- overlay widgets ---- */
+static lv_obj_t *battery_overlay, *home_power_overlay, *inverter_overlay;
+static lv_obj_t *bms_back_btn_lbl, *lbl_bms_title;
+static lv_obj_t *ov_card_cap, *arc_bms_rem, *lbl_bms_rem, *lbl_bms_ah_unit;
+static lv_obj_t *ov_card_p1, *lbl_bms_volts, *lbl_bms_cycles;
+static lv_obj_t *ov_card_p2, *lbl_bms_max_cell, *lbl_bms_min_cell;
+static lv_obj_t *ov_card_p3, *lbl_bms_avg_cell, *lbl_bms_delta;
+static lv_obj_t *ov_card_status, *lbl_bms_prot, *lbl_bms_bal;
+static lv_obj_t *ov_card_h_p1, *ov_card_h_p2, *ov_card_h_p3;
+static lv_obj_t *ov_card_inv_status, *ov_card_inv_warn, *ov_card_inv_pv, *ov_card_inv_gen;
+static lv_obj_t *home_back_btn_lbl, *lbl_home_title;
+static lv_obj_t *arc_gr2pw, *lbl_gr2pw_icon, *lbl_gr2pw_val, *lbl_gr2pw_unavail;
+static lv_obj_t *arc_inv220, *lbl_inv220_icon, *lbl_inv220_val, *lbl_inv220_unavail;
+static lv_obj_t *arc_gr2pw_volt, *lbl_gr2pw_volt, *arc_1din_volt, *lbl_1din_volt;
+static lv_obj_t *lbl_daily_en, *lbl_monthly_en;
+static lv_obj_t *lbl_forecast_title, *lbl_forecast_row1, *lbl_forecast_row2, *lbl_forecast_row3;
+static lv_obj_t *inverter_back_btn_lbl, *lbl_inverter_title;
+static lv_obj_t *lbl_inv_site_mode, *lbl_inv_power_flow;
+static lv_obj_t *lbl_inv_warning_icon, *lbl_inv_alarm_context, *lbl_inv_warning_details;
+static lv_obj_t *lbl_inv_pv1_power, *lbl_inv_pv2_power, *lbl_inv_pv1_voltage, *lbl_inv_pv2_voltage;
+static lv_obj_t *lbl_inv_pv_gen_day, *lbl_inv_pv1_gen_day, *lbl_inv_pv2_gen_day;
+static lv_timer_t *close_battery_timer, *close_home_timer, *close_inverter_timer;
+static lv_obj_t *wifi_overlay, *wifi_back_btn_lbl, *lbl_wifi_title, *lbl_wifi_ssid, *lbl_wifi_state,
+                 *lbl_wifi_ip, *lbl_wifi_gw, *lbl_wifi_sig, *lbl_wifi_link, *lbl_wifi_mac;
+static lv_timer_t *close_wifi_timer;
+static int wifi_up = -1;
+
+static bool is_dark = true;
+
+#define CANVAS_W 384
+#define CANVAS_H 220
+static uint8_t canvas_buf[CANVAS_W * CANVAS_H * 4];
+
+/* ---- data model (filled by HA client later) ---- */
+typedef struct {
+    float battery_pct, pv_power, home_power, battery_power;
+    float batt_voltage;
+    float bms_full_cap, bms_rem_cap, bms_cycles, bms_avg_cell, bms_delta, bms_max_cell, bms_min_cell;
+    float pv_day, pv_rem, daily_energy, monthly_energy;
+    float gr2pw_power, inv220_power, gr2pw_volt, din_volt;
+    float forecast_today, forecast_tomorrow, avg_cons, avg_gen;
+    float inv_pv1_power, inv_pv2_power, inv_pv1_voltage, inv_pv2_voltage;
+    float inv_pv_gen_day, inv_pv1_gen_day, inv_pv2_gen_day;
+    char inv_priority[64], inv_site_mode[64], inv_system_status[64];
+    char inv_power_flow[96], inv_alarm_context[96], inv_warning_details[96];
+    char batt_status[32], batt_time_readable[48], batt_completion_date[48];
+    char bms_protections[96], bms_balancers[96];
+    char pv_history[1024];
+} app_state_t;
+
+static app_state_t st;
+
+static float pv_history[56];
+static int pv_count = 0;
+
+static void state_reset_nan(void)
+{
+    memset(&st, 0, sizeof(st));
+    float *vals[] = {
+        &st.battery_pct, &st.pv_power, &st.home_power, &st.battery_power, &st.batt_voltage,
+        &st.bms_full_cap, &st.bms_rem_cap, &st.bms_cycles, &st.bms_avg_cell, &st.bms_delta,
+        &st.bms_max_cell, &st.bms_min_cell, &st.pv_day, &st.pv_rem, &st.daily_energy,
+        &st.monthly_energy, &st.gr2pw_power, &st.inv220_power, &st.gr2pw_volt, &st.din_volt,
+        &st.forecast_today, &st.forecast_tomorrow, &st.avg_cons, &st.avg_gen,
+        &st.inv_pv1_power, &st.inv_pv2_power, &st.inv_pv1_voltage, &st.inv_pv2_voltage,
+        &st.inv_pv_gen_day, &st.inv_pv1_gen_day, &st.inv_pv2_gen_day
+    };
+    for (size_t i = 0; i < sizeof(vals) / sizeof(vals[0]); i++) *vals[i] = NAN;
+}
+
+
+static void ui_update_values(void);
+static void update_pv_chart(void);
+static bool overlay_visible(lv_obj_t * ov);
+static void ha_refresh_bms(void);
+static void ha_refresh_home(void);
+static void ha_refresh_inv(void);
+static void ui_update_bms(void);
+static void ui_update_home(void);
+static void ui_update_inverter(void);
+static void build_overlays(lv_obj_t * scr);
+static void theme_check_time(void);
+static void ents_load(void);
+
+/* ================= HA REST client (minimal HTTP/1.1) ================= */
+#define UI_CONFIG    "/tuya/data/ui/config.ini"
+
+static char ha_host[64] = {0};
+static int  ha_port = 8123;
+static char ha_token[512] = {0};
+static bool ha_enabled = false;
+static int  ha_fail = 0;
+static lv_timer_t * ha_timer = NULL;
+
+static volatile int ents_dirty = 0;
+static int theme_mode = 0;   /* 0 auto, 1 light, 2 dark */
+
+/* ---------- entity map (editable via web panel) ---------- */
+#define ENT_FILE "/tuya/data/ui/entities.ini"
+
+typedef struct { const char * key; const char * label; const char * def; char val[96]; } ent_t;
+static ent_t ents[] = {
+    /* main screen */
+    {"battery_pct",      "Батарея — % заряду", "sensor.bms_battery_state_of_charge", ""},
+    {"bms_rem_cap",      "BMS — залишкова ємність (А/г)", "sensor.bms_battery_remaining_capacity", ""},
+    {"pv_power",         "PV — потужність (Вт)", "sensor.anenji_anj_11kw_48v_wifi_p_pv_power", ""},
+    {"home_power",       "Будинок — потужність (Вт)", "sensor.1din_relay_main_power", ""},
+    {"battery_power",    "Батарея — потужність (Вт)", "sensor.bms_battery_power", ""},
+    {"batt_voltage",     "Батарея — напруга (В)", "sensor.bms_battery_total_voltage", ""},
+    {"pv_day",           "PV — генерація за день", "sensor.solar_power_generation_day", ""},
+    {"pv_rem",           "PV — залишок прогнозу на сьогодні", "sensor.volcast_solar_forecast_solar_forecast_remaining_today", ""},
+    {"pv_history",       "PV — історія за день (input_text)", "input_text.pv_today_history", ""},
+    {"inv_priority",     "Інвертор — пріоритет джерела", "sensor.anenji_anj_11kw_48v_wifi_p_output_source_priority", ""},
+    {"inv_system_status","Інвертор — системний статус", "sensor.anenji_anj_11kw_48v_wifi_p_system_status", ""},
+    {"batt_time",        "Батарея — час заряду/розряду (атрибути)", "sensor.solar_battery_time_remaining", ""},
+    /* BMS overlay */
+    {"bms_full_cap",     "BMS — повна ємність (А/г)", "sensor.bms_battery_full_capacity", ""},
+    {"bms_cycles",       "BMS — цикли", "sensor.bms_battery_charging_cycles", ""},
+    {"bms_avg_cell",     "BMS — середня напруга елемента", "sensor.bms_average_cell_voltage", ""},
+    {"bms_delta",        "BMS — дельта елементів", "sensor.bms_battery_delta_cell_voltage", ""},
+    {"bms_max_cell",     "BMS — макс. елемент", "sensor.bms_max_cell_voltage", ""},
+    {"bms_min_cell",     "BMS — мін. елемент", "sensor.bms_min_cell_voltage", ""},
+    {"bms_protections",  "BMS — захисти", "sensor.bms_battery_protections", ""},
+    {"bms_balancers",    "BMS — балансування", "sensor.bms_active_balancers", ""},
+    /* Електрика overlay */
+    {"gr2pw_power",      "Електрика — загальний вхід (Вт)", "sensor.vkhid_gr2pw_power", ""},
+    {"inv220_power",     "Електрика — вхід в інвертор (Вт)", "sensor.invertor_220_in_power", ""},
+    {"gr2pw_volt",       "Електрика — вхідна напруга (В)", "sensor.vkhid_gr2pw_voltage", ""},
+    {"din_volt",         "Електрика — напруга в будинку (В)", "sensor.1din_relay_main_voltage", ""},
+    {"daily_energy",     "Електрика — спожито за день", "sensor.overal_in_house_daily_energy_total", ""},
+    {"monthly_energy",   "Електрика — спожито за місяць", "sensor.overal_in_house_monthly_energy_total", ""},
+    {"forecast_today",   "Прогноз споживання — сьогодні", "sensor.house_energy_forecast_today", ""},
+    {"forecast_tomorrow","Прогноз споживання — завтра", "sensor.house_energy_forecast_tomorrow", ""},
+    {"avg_cons",         "Середнє споживання (7д)", "", ""},
+    {"avg_gen",          "Середня генерація СЕС (7д)", "", ""},
+    /* Інвертор overlay */
+    {"inv_site_mode",    "Інвертор — режим роботи", "sensor.anenji_anj_11kw_48v_wifi_p_site_mode", ""},
+    {"inv_power_flow",   "Інвертор — потік потужності", "sensor.anenji_anj_11kw_48v_wifi_p_power_flow", ""},
+    {"inv_alarm_context","Інвертор — контекст тривоги", "sensor.anenji_anj_11kw_48v_wifi_p_alarm_context", ""},
+    {"inv_warning_details","Інвертор — деталі попереджень", "sensor.anenji_anj_11kw_48v_wifi_p_warning_details", ""},
+    {"inv_pv1_power",    "Інвертор — PV1 потужність", "sensor.anenji_anj_11kw_48v_wifi_p_pv1_power", ""},
+    {"inv_pv2_power",    "Інвертор — PV2 потужність", "sensor.anenji_anj_11kw_48v_wifi_p_pv2_power", ""},
+    {"inv_pv1_voltage",  "Інвертор — PV1 напруга", "sensor.anenji_anj_11kw_48v_wifi_p_pv1_voltage", ""},
+    {"inv_pv2_voltage",  "Інвертор — PV2 напруга", "sensor.anenji_anj_11kw_48v_wifi_p_pv2_voltage", ""},
+    {"inv_pv_gen_day",   "Інвертор — всього за день", "sensor.anenji_anj_11kw_48v_wifi_p_pv_generation_day", ""},
+    {"inv_pv1_gen_day",  "Інвертор — PV1 за день", "sensor.pv1_produced_energy_daily", ""},
+    {"inv_pv2_gen_day",  "Інвертор — PV2 за день", "sensor.pv2_produced_energy_daily", ""},
+};
+#define ENTS_N (int)(sizeof ents / sizeof ents[0])
+
+static ent_t * ent_find(const char * key)
+{
+    for(int i = 0; i < ENTS_N; i++) if(strcmp(ents[i].key, key) == 0) return &ents[i];
+    return NULL;
+}
+static const char * ENT(const char * key) { ent_t * e = ent_find(key); return e ? e->val : ""; }
+
+static void ents_load(void)
+{
+    for(int i = 0; i < ENTS_N; i++) snprintf(ents[i].val, sizeof ents[i].val, "%s", ents[i].def);
+    FILE * f = fopen(ENT_FILE, "r");
+    if(!f) return;
+    char line[256];
+    while(fgets(line, sizeof line, f)) {
+        size_t n = strlen(line);
+        while(n && (line[n-1] == '\n' || line[n-1] == '\r')) line[--n] = 0;
+        if(!n || line[0] == '#') continue;
+        char * eq = strchr(line, '=');
+        if(!eq) continue;
+        *eq = 0;
+        ent_t * e = ent_find(line);
+        if(!e) continue;
+        char * v = eq + 1;
+        while(*v == ' ') v++;
+        snprintf(e->val, sizeof e->val, "%s", v);
+    }
+    fclose(f);
+}
+
+static bool ha_fetch_state(const char * entity, char * out, size_t n);
+static bool ha_fetch_key(const char * key, char * out, size_t n)
+{
+    const char * e = ENT(key);
+    if(!e || !e[0]) return false;
+    return ha_fetch_state(e, out, n);
+}
+
+/* ---------- settings (web-editable, settings.ini) ---------- */
+#define SETTINGS_FILE "/tuya/data/ui/settings.ini"
+enum { S_AUTO_BRIGHT, S_BRIGHT_MIN, S_BRIGHT_MAX, S_PRES_ON, S_PRES_ACTION, S_PRES_DIM,
+       S_PRES_TIMEOUT, S_PRES_DIST, S_LUX_THEME, S_LUX_THRESH, S_COUNT };
+
+typedef struct { const char * key; const char * label; const char * hint; int def, val, min, max, kind; } setting_t;
+static setting_t settings[S_COUNT] = {
+    {"auto_brightness",   "Автояскравість", "яскравість екрана за датчиком світла",             1, 1, 0, 1, 0},
+    {"bright_min",        "Мінімальна яскравість", "0–255",                                     30, 30, 5, 255, 1},
+    {"bright_max",        "Максимальна яскравість", "0–255",                                   255, 255, 5, 255, 1},
+    {"presence_on",       "Сон за присутністю", "екран гасне, коли в кімнаті нікого немає",      1, 1, 0, 1, 0},
+    {"presence_action",   "Дія без присутності", "коли нікого довше таймауту",                   0, 0, 0, 1, 2},
+    {"presence_dim",      "Яскравість у сні", "використовується при «приглушити»",               15, 15, 0, 128, 1},
+    {"presence_timeout",  "Час без присутності, с", "чекати перед сном",                         60, 60, 5, 3600, 1},
+    {"presence_dist",     "Поріг відстані, мм", "ближче порогу = людина поруч",               1500, 1500, 200, 4000, 1},
+    {"lux_theme",         "Темна тема за освітленістю", "темна, коли lux нижче порогу",           1, 1, 0, 1, 0},
+    {"lux_theme_thresh",  "Поріг темної теми, lx", "",                                            5, 5, 1, 1000, 1},
+};
+
+static void settings_load(void)
+{
+    for(int i = 0; i < S_COUNT; i++) settings[i].val = settings[i].def;
+    FILE * f = fopen(SETTINGS_FILE, "r");
+    if(!f) return;
+    char line[256];
+    while(fgets(line, sizeof line, f)) {
+        size_t n = strlen(line);
+        while(n && (line[n - 1] == '\n' || line[n - 1] == '\r')) line[--n] = 0;
+        if(!n || line[0] == '#') continue;
+        char * eq = strchr(line, '=');
+        if(!eq) continue;
+        *eq = 0;
+        for(int i = 0; i < S_COUNT; i++) {
+            if(strcmp(settings[i].key, line) == 0) {
+                int v = atoi(eq + 1);
+                if(v < settings[i].min) v = settings[i].min;
+                if(v > settings[i].max) v = settings[i].max;
+                settings[i].val = v;
+            }
+        }
+    }
+    fclose(f);
+}
+
+/* ---------- sensors / backlight state ---------- */
+#define SENS_LIGHT_RAW  "/sys/bus/iio/devices/iio:device1/in_illuminance_raw"
+#define SENS_LIGHT_SCL  "/sys/bus/iio/devices/iio:device1/in_illuminance_scale"
+#define SENS_DIST_RAW   "/sys/bus/iio/devices/iio:device2/in_distance_raw"
+#define BL_DIR          "/sys/class/backlight/backlight/"
+
+static float lux_scale = 0.025f;
+static float lux_sm = -1.0f;      /* smoothed lux, <0 = unknown */
+static int   dist_mm = -1;        /* mm, -1 unknown */
+static int   presence_now = 0;
+static int   backlight_max = 255;
+static int   backlight_now = -1;
+static int   screen_sleeping = 0;
+static int   pre_sleep_brightness = 200;
+static int   last_lux_dark = 0;
+static uint32_t last_activity = 0;
+
+/* ---------- wifi helpers (wpa_cli, sysfs) ---------- */
+typedef struct { char ssid[64], state[24], ip[40], mac[24]; int rssi, speed, freq, ok; } wifi_info_t;
+
+static bool wifi_iface_up(void)
+{
+    char b[16] = {0};
+    FILE * f = fopen("/sys/class/net/wlan0/operstate", "r");
+    if(!f) return false;
+    bool up = fgets(b, sizeof b, f) && b[0] == 'u';
+    fclose(f);
+    if(!up) return false;
+    int fd = socket(AF_INET, SOCK_DGRAM, 0);
+    if(fd < 0) return false;
+    struct ifreq ifr;
+    memset(&ifr, 0, sizeof ifr);
+    strncpy(ifr.ifr_name, "wlan0", IFNAMSIZ - 1);
+    bool has_ip = ioctl(fd, SIOCGIFADDR, &ifr) == 0;
+    close(fd);
+    return has_ip;
+}
+
+static void wifi_default_gw(char * out, size_t n)
+{
+    out[0] = 0;
+    FILE * f = fopen("/proc/net/route", "r");
+    if(!f) return;
+    char line[256];
+    if(fgets(line, sizeof line, f)) {
+        while(fgets(line, sizeof line, f)) {
+            char iface[16]; unsigned long dest, gw, flags;
+            if(sscanf(line, "%15s %lx %lx %lx", iface, &dest, &gw, &flags) == 4 &&
+               strcmp(iface, "wlan0") == 0 && dest == 0 && (flags & 2)) {
+                struct in_addr a;
+                a.s_addr = (uint32_t)gw;   /* /proc/net/route prints the be32 address as host-order number */
+                inet_ntop(AF_INET, &a, out, (socklen_t)n);
+                break;
+            }
+        }
+    }
+    fclose(f);
+}
+
+static void wifi_info_get(wifi_info_t * w)
+{
+    memset(w, 0, sizeof *w);
+    FILE * f = popen("/usr/sbin/wpa_cli -i wlan0 status 2>/dev/null", "r");
+    if(f) {
+        char line[256];
+        while(fgets(line, sizeof line, f)) {
+            char * nl = strchr(line, '\n'); if(nl) *nl = 0;
+            if(strncmp(line, "ssid=", 5) == 0) snprintf(w->ssid, sizeof w->ssid, "%s", line + 5);
+            else if(strncmp(line, "wpa_state=", 10) == 0) snprintf(w->state, sizeof w->state, "%s", line + 10);
+            else if(strncmp(line, "ip_address=", 11) == 0) snprintf(w->ip, sizeof w->ip, "%s", line + 11);
+            else if(strncmp(line, "address=", 8) == 0) snprintf(w->mac, sizeof w->mac, "%s", line + 8);
+        }
+        pclose(f);
+    }
+    w->ok = strcmp(w->state, "COMPLETED") == 0;
+    if(w->ok) {
+        f = popen("/usr/sbin/wpa_cli -i wlan0 signal_poll 2>/dev/null", "r");
+        if(f) {
+            char line[128];
+            while(fgets(line, sizeof line, f)) {
+                int v;
+                if(sscanf(line, "RSSI=%d", &v) == 1) w->rssi = v;
+                else if(sscanf(line, "LINKSPEED=%d", &v) == 1) w->speed = v;
+                else if(sscanf(line, "FREQUENCY=%d", &v) == 1) w->freq = v;
+            }
+            pclose(f);
+        }
+    }
+}
+
+static void ha_load_config(void)
+{
+    FILE *f = fopen(UI_CONFIG, "r");
+    if(!f) { fprintf(stderr, "no config %s\n", UI_CONFIG); return; }
+    char line[1024];
+    while(fgets(line, sizeof line, f)) {
+        size_t n = strlen(line);
+        while(n && (line[n - 1] == '\n' || line[n - 1] == '\r')) line[--n] = 0;
+        if(strncmp(line, "ha_url=", 7) == 0) {
+            const char *u = line + 7;
+            if(strncmp(u, "http://", 7) == 0) u += 7;
+            const char *slash = strchr(u, '/');
+            char hostport[80];
+            size_t hl = slash ? (size_t)(slash - u) : strlen(u);
+            if(hl >= sizeof hostport) hl = sizeof hostport - 1;
+            memcpy(hostport, u, hl); hostport[hl] = 0;
+            char *colon = strchr(hostport, ':');
+            if(colon) { *colon = 0; ha_port = atoi(colon + 1); } else ha_port = 8123;
+            strncpy(ha_host, hostport, sizeof ha_host - 1);
+        }
+        else if(strncmp(line, "ha_token=", 9) == 0) {
+            strncpy(ha_token, line + 9, sizeof ha_token - 1);
+        }
+        else if(strncmp(line, "theme_mode=", 11) == 0) {
+            const char * m = line + 11;
+            theme_mode = strncmp(m, "light", 5) == 0 ? 1 : (strncmp(m, "dark", 4) == 0 ? 2 : 0);
+        }
+    }
+    fclose(f);
+    ha_enabled = ha_host[0] && ha_token[0];
+    fprintf(stderr, "ha config: host=%s port=%d token=%s enabled=%d\n",
+            ha_host, ha_port, ha_token[0] ? "set" : "none", (int)ha_enabled);
+}
+
+static void dechunk(const char *body, char *out, size_t out_sz)
+{
+    size_t o = 0;
+    const char *p = body;
+    while(*p && o < out_sz - 1) {
+        char *end = NULL;
+        long n = strtol(p, &end, 16);
+        if(end == p || n < 0) break;
+        p = end;
+        if(p[0] == '\r' && p[1] == '\n') p += 2; else break;
+        if(n == 0) break;
+        size_t take = (size_t)n;
+        if(o + take > out_sz - 1) take = out_sz - 1 - o;
+        memcpy(out + o, p, take); o += take;
+        p += n;
+        if(p[0] == '\r' && p[1] == '\n') p += 2;
+    }
+    out[o] = 0;
+}
+
+
+/* set system clock from an HTTP Date header (the panel has no RTC) */
+static void set_time_from_date_hdr(const char * buf)
+{
+    const char * d = strstr(buf, "\r\nDate: ");
+    if(!d) return;
+    d += 8;
+    char wday[8], mon[8]; int day = 0, yr = 0, hh = 0, mm = 0, ss = 0;
+    if(sscanf(d, "%7s %d %7s %d %d:%d:%d", wday, &day, mon, &yr, &hh, &mm, &ss) != 7) return;
+    static const char * mons[] = {"Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"};
+    int mi = -1;
+    for(int i = 0; i < 12; i++) if(strncmp(mon, mons[i], 3) == 0) mi = i;
+    if(mi < 0) return;
+    struct tm t; memset(&t, 0, sizeof t);
+    t.tm_year = yr - 1900; t.tm_mon = mi; t.tm_mday = day;
+    t.tm_hour = hh; t.tm_min = mm; t.tm_sec = ss;
+    time_t tt = timegm(&t);
+    if(tt <= 1000000000) return;
+    time_t now = time(NULL);
+    if(tt > now + 2 || tt < now - 2) {
+        struct timeval tv = { tt, 0 };
+        settimeofday(&tv, NULL);
+    }
+}
+
+static bool http_get(const char *path, char *out, size_t out_sz)
+{
+    struct addrinfo hints; memset(&hints, 0, sizeof hints);
+    hints.ai_family = AF_INET; hints.ai_socktype = SOCK_STREAM;
+    char portstr[16]; snprintf(portstr, sizeof portstr, "%d", ha_port);
+    struct addrinfo *res = NULL;
+    if(getaddrinfo(ha_host, portstr, &hints, &res) != 0 || !res) return false;
+    int fd = socket(res->ai_family, res->ai_socktype, 0);
+    struct timeval tv = {2, 0};
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
+    int rc = connect(fd, res->ai_addr, res->ai_addrlen);
+    freeaddrinfo(res);
+    if(rc != 0) { close(fd); return false; }
+
+    char req[1200];
+    int rn = snprintf(req, sizeof req,
+        "GET %s HTTP/1.1\r\nHost: %s:%d\r\nAuthorization: Bearer " "%s" "\r\nConnection: close\r\n\r\n",
+        path, ha_host, ha_port, ha_token);
+    if(write(fd, req, (size_t)rn) != rn) { close(fd); return false; }
+
+    static char buf[8192];
+    size_t len = 0;
+    while(len < sizeof(buf) - 1) {
+        ssize_t r = read(fd, buf + len, sizeof(buf) - 1 - len);
+        if(r <= 0) break;
+        len += (size_t)r;
+    }
+    close(fd);
+    buf[len] = 0;
+
+    char *hdr_end = strstr(buf, "\r\n\r\n");
+    if(!hdr_end) return false;
+    set_time_from_date_hdr(buf);
+    bool chunked = false;
+    { char save = *hdr_end; *hdr_end = 0; chunked = strstr(buf, "Transfer-Encoding: chunked") != NULL; *hdr_end = save; }
+    char *body = hdr_end + 4;
+    if(chunked) dechunk(body, out, out_sz);
+    else { strncpy(out, body, out_sz - 1); out[out_sz - 1] = 0; }
+    return true;
+}
+
+static bool json_get(const char *json, const char *key, char *out, size_t n)
+{
+    char pat[96]; snprintf(pat, sizeof pat, "\"%s\"", key);
+    const char *p = strstr(json, pat);
+    if(!p) return false;
+    p += strlen(pat);
+    while(*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') p++;
+    if(*p != ':') return false;
+    p++;
+    while(*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') p++;
+    size_t o = 0;
+    if(*p == '"') {
+        p++;
+        while(*p && *p != '"' && o < n - 1) {
+            if(*p == '\\' && p[1]) p++;
+            out[o++] = *p++;
+        }
+    } else {
+        while(*p && *p != ',' && *p != '}' && *p != ']' && o < n - 1) out[o++] = *p++;
+    }
+    out[o] = 0;
+    return true;
+}
+
+static float val_or_nan(const char *s)
+{
+    if(strncmp(s, "unav", 4) == 0 || strncmp(s, "unk", 3) == 0) return NAN;
+    return (float)strtod(s, NULL);
+}
+
+static bool ha_fetch_state(const char *entity, char *out, size_t n)
+{
+    char path[256], body[2048];
+    snprintf(path, sizeof path, "/api/states/%s", entity);
+    if(!http_get(path, body, sizeof body)) return false;
+    if(!json_get(body, "state", out, n)) return false;
+    return true;
+}
+
+static void parse_pv_history(const char *s)
+{
+    pv_count = 0;
+    const char *p = s;
+    for(int i = 0; i < 56 && *p; i++) {
+        char *end = NULL;
+        float v = strtof(p, &end);
+        if(end == p) break;
+        pv_history[i] = v;
+        pv_count = i + 1;
+        p = end;
+        while(*p == ' ') p++;
+        if(*p == ',') p++; else break;
+        while(*p == ' ') p++;
+    }
+}
+
+static void ha_refresh(void)
+{
+    if(!ha_enabled) return;
+    char s[300];
+    bool ok = true;
+
+    if(!(ok = ha_fetch_key("battery_pct", s, sizeof s))) goto fail;
+    st.battery_pct = val_or_nan(s);
+    if(!(ok = ha_fetch_key("pv_power", s, sizeof s))) goto fail;
+    st.pv_power = val_or_nan(s);
+    if(!(ok = ha_fetch_key("home_power", s, sizeof s))) goto fail;
+    st.home_power = val_or_nan(s);
+    if(!(ok = ha_fetch_key("battery_power", s, sizeof s))) goto fail;
+    st.battery_power = val_or_nan(s);
+    if(!(ok = ha_fetch_key("batt_voltage", s, sizeof s))) goto fail;
+    st.batt_voltage = val_or_nan(s);
+    if(!(ok = ha_fetch_key("pv_day", s, sizeof s))) goto fail;
+    st.pv_day = val_or_nan(s);
+    if(!(ok = ha_fetch_key("pv_rem", s, sizeof s))) goto fail;
+    st.pv_rem = val_or_nan(s);
+    if(!(ok = ha_fetch_key("pv_history", s, sizeof s))) goto fail;
+    strncpy(st.pv_history, s, sizeof st.pv_history - 1);
+    parse_pv_history(st.pv_history);
+    if(!(ok = ha_fetch_key("inv_priority", s, sizeof s))) goto fail;
+    strncpy(st.inv_priority, s, sizeof st.inv_priority - 1);
+    if(!(ok = ha_fetch_key("inv_system_status", s, sizeof s))) goto fail;
+    strncpy(st.inv_system_status, s, sizeof st.inv_system_status - 1);
+    if(!(ok = ha_fetch_key("bms_rem_cap", s, sizeof s))) goto fail;
+    st.bms_rem_cap = val_or_nan(s);
+
+    {
+        const char * bt = ENT("batt_time");
+        if(!bt[0]) {
+            st.batt_status[0] = 0; st.batt_time_readable[0] = 0; st.batt_completion_date[0] = 0;
+        } else {
+            char path[256], body[2048];
+            snprintf(path, sizeof path, "/api/states/%s", bt);
+            if(!http_get(path, body, sizeof body)) { ok = false; goto fail; }
+            st.batt_status[0] = 0; st.batt_time_readable[0] = 0; st.batt_completion_date[0] = 0;
+            json_get(body, "status", st.batt_status, sizeof st.batt_status);
+            json_get(body, "time_readable", st.batt_time_readable, sizeof st.batt_time_readable);
+            json_get(body, "completion_date_human", st.batt_completion_date, sizeof st.batt_completion_date);
+        }
+    }
+
+    if(!ok) goto fail;
+    ha_fail = 0;
+    ui_update_values();
+    update_pv_chart();
+    if(overlay_visible(battery_overlay)) ha_refresh_bms();
+    if(overlay_visible(home_power_overlay)) ha_refresh_home();
+    if(overlay_visible(inverter_overlay)) ha_refresh_inv();
+    return;
+
+fail:
+    ha_fail++;
+    fprintf(stderr, "ha_refresh failed (%d)\n", ha_fail);
+    ui_update_values();
+}
+
+static void ha_timer_cb(lv_timer_t * t)
+{
+    if(ents_dirty) { ents_dirty = 0; ents_load(); }
+    theme_check_time();
+    ha_refresh();
+    lv_timer_set_period(t, ha_fail ? 15000 : 5000);
+}
+
+
+/* ================= web control panel (:8080) ================= */
+static int hexv(char c) { if(c >= '0' && c <= '9') return c - '0'; if(c >= 'a' && c <= 'f') return c - 'a' + 10; if(c >= 'A' && c <= 'F') return c - 'A' + 10; return -1; }
+
+static void url_decode(const char * in, char * out, size_t n)
+{
+    size_t o = 0;
+    while(*in && o < n - 1) {
+        char c = *in++;
+        if(c == '+') c = ' ';
+        else if(c == '%' && in[0] && in[1]) {
+            int a = hexv(in[0]), b = hexv(in[1]);
+            if(a >= 0 && b >= 0) { c = (char)(a * 16 + b); in += 2; }
+        }
+        out[o++] = c;
+    }
+    out[o] = 0;
+}
+
+static void html_escape(const char * in, char * out, size_t n)
+{
+    size_t o = 0;
+    for(const char * p = in; *p && o < n - 8; p++) {
+        const char * rep = NULL;
+        if(*p == '&') rep = "&amp;"; else if(*p == '<') rep = "&lt;"; else if(*p == '>') rep = "&gt;"; else if(*p == '"') rep = "&quot;";
+        if(rep) { size_t rl = strlen(rep); memcpy(out + o, rep, rl); o += rl; }
+        else out[o++] = *p;
+    }
+    out[o] = 0;
+}
+
+static size_t ap(char * buf, size_t o, size_t cap, const char * fmt, ...)
+{
+    if(o + 1 >= cap) return cap - 1;
+    va_list va;
+    va_start(va, fmt);
+    int n = vsnprintf(buf + o, cap - o, fmt, va);
+    va_end(va);
+    if(n < 0) return o;
+    if((size_t)n >= cap - o) return cap - 1;
+    return o + (size_t)n;
+}
+
+/* group boundaries inside ents[] (main / BMS / Електрика / Інвертор) */
+static const int ENT_GROUP_START[5] = {0, 12, 20, 30, 41};
+static const char * ENT_GROUP_NAME[4] = {"Головний екран", "BMS", "Електрика", "Інвертор"};
+
+static const char WEB_CSS[] =
+":root{color-scheme:dark}"
+"*{box-sizing:border-box}"
+"body{margin:0;padding:22px 16px 40px;background:#0f1115;color:#e7e9ee;font:15px/1.45 system-ui,-apple-system,'Segoe UI',Roboto,sans-serif}"
+".wrap{max-width:980px;margin:0 auto}"
+"h1{font-size:23px;margin:0 0 2px;letter-spacing:.2px}"
+".sub{color:#8b93a3;font-size:13px;margin:0 0 14px}"
+".sub a{color:#6fd08f;text-decoration:none}"
+".stats{margin:0 0 16px}"
+".pill{display:inline-flex;gap:6px;align-items:center;background:#171b22;border:1px solid #232a36;border-radius:999px;padding:5px 11px;margin:0 6px 6px 0;font-size:12.5px;color:#8b93a3}"
+".pill b{color:#e7e9ee;font-weight:600}"
+".pill b.on{color:#5bd685}.pill b.off{color:#e08a1e}"
+".card{background:#151922;border:1px solid #232a36;border-radius:14px;padding:16px 16px 12px;margin:0 0 14px}"
+".card h2{font-size:13px;margin:0 0 12px;color:#8fe3ac;font-weight:600;letter-spacing:.6px;text-transform:uppercase}"
+".grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(270px,1fr));gap:12px 16px}"
+".field{display:flex;flex-direction:column;gap:4px;font-size:13px;color:#c6ccd8}"
+".key{color:#5f6779;font-size:11px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace}"
+".field input[type=text],.field input[type=number],.field select{width:100%;padding:8px 10px;border-radius:8px;border:1px solid #2a3241;background:#0e1218;color:#e7e9ee;font:13px ui-monospace,SFMono-Regular,Menlo,monospace}"
+".field select{font-family:inherit}"
+".field input:focus,.field select:focus{outline:2px solid #2ecc71;border-color:#2ecc71}"
+".check{display:flex;gap:10px;align-items:flex-start;padding:7px 0 3px}"
+".check input{width:18px;height:18px;accent-color:#2ecc71;margin:2px 0 0}"
+".check .t{font-size:13.5px;color:#dfe3ea}"
+".check small{display:block;color:#6b7383;font-size:11.5px;margin-top:1px}"
+".actions{display:flex;justify-content:flex-end;margin-top:14px}"
+"button{background:#1A9C4B;border:0;color:#fff;font-weight:600;font-size:14px;padding:10px 18px;border-radius:9px;cursor:pointer}"
+"button:hover{background:#25b65a}"
+".foot{color:#5f6779;font-size:12px;margin-top:18px;text-align:center}"
+".chips{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 12px}"
+".chip{background:#0f1720;border:1px solid #233042;border-radius:8px;padding:5px 9px;font-size:12px;color:#9fb3c8}"
+".chip b{color:#dbe7f3;font-weight:600}"
+".wifi-form{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:10px 14px;align-items:end}"
+".wifi-form .actions{margin-top:0}"
+".field input[type=password]{width:100%;padding:8px 10px;border-radius:8px;border:1px solid #2a3241;background:#0e1218;color:#e7e9ee;font:13px ui-monospace,SFMono-Regular,Menlo,monospace}"
+".warn{color:#c8933a;font-size:12px;margin:10px 0 0}"
+".scanlist{display:flex;flex-wrap:wrap;gap:6px;margin:2px 0 12px}"
+".scanlist .chip{cursor:pointer}"
+".scanlist .chip:hover{border-color:#2ecc71}";
+
+static size_t web_page(char * buf, size_t cap)
+{
+    size_t o = 0;
+    o = ap(buf, o, cap, "<!doctype html><html lang=\"uk\"><head><meta charset=\"utf-8\">"
+        "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+        "<title>Сонячна панель — налаштування</title><style>%s</style></head><body><div class=\"wrap\">", WEB_CSS);
+    o = ap(buf, o, cap, "<h1>Сонячна панель</h1><p class=\"sub\">192.168.5.140 · веб-керування дашбордом · "
+        "<a href=\"/state\">/state (JSON)</a></p>");
+
+    char luxs[24], dists[24];
+    if(lux_sm >= 0) snprintf(luxs, sizeof luxs, "%.1f lx", lux_sm); else snprintf(luxs, sizeof luxs, "—");
+    if(dist_mm >= 0) snprintf(dists, sizeof dists, "%d мм", dist_mm); else snprintf(dists, sizeof dists, "—");
+    o = ap(buf, o, cap, "<div class=\"stats\">"
+        "<span class=\"pill\">Світло <b>%s</b></span>"
+        "<span class=\"pill\">Відстань <b>%s</b></span>"
+        "<span class=\"pill\">Присутність <b class=\"%s\">%s</b></span>"
+        "<span class=\"pill\">Яскравість <b>%d / %d</b></span>"
+        "<span class=\"pill\">Екран <b class=\"%s\">%s</b></span>"
+        "<span class=\"pill\">Тема <b>%s</b></span></div>",
+        luxs, dists, presence_now ? "on" : "off", presence_now ? "є" : "немає",
+        backlight_now, backlight_max, screen_sleeping ? "off" : "on", screen_sleeping ? "сон" : "активний",
+        is_dark ? "темна" : "світла");
+
+    /* wifi card */
+    wifi_info_t wi;
+    wifi_info_get(&wi);
+    char gw[40];
+    wifi_default_gw(gw, sizeof gw);
+    char sigs[32], es_ssid[160], es_ip[64];
+    if(wi.rssi) snprintf(sigs, sizeof sigs, "%d dBm", wi.rssi); else snprintf(sigs, sizeof sigs, "—");
+    html_escape(wi.ssid, es_ssid, sizeof es_ssid);
+    html_escape(wi.ip, es_ip, sizeof es_ip);
+    o = ap(buf, o, cap, "<section class=\"card\"><h2>Wi-Fi</h2><div class=\"wifirow chips\">"
+        "<span class=\"chip\">Мережа <b>%s</b></span>"
+        "<span class=\"chip\">IP <b>%s</b></span>"
+        "<span class=\"chip\">Шлюз <b>%s</b></span>"
+        "<span class=\"chip\">Сигнал <b>%s</b></span>"
+        "</div>", es_ssid[0] ? es_ssid : "—", es_ip[0] ? es_ip : "—", gw[0] ? gw : "—", sigs);
+    {
+        wifi_net_t nets[4];
+        int nn = wifi_read_nets("/tuya/data/wpa_0_8.conf", nets, 4);
+        for(int i = 0; i < nn; i++) {
+            if(strcmp(nets[i].ssid, wi.ssid) == 0) continue;
+            char es[160];
+            html_escape(nets[i].ssid, es, sizeof es);
+            o = ap(buf, o, cap, "<div class=\"wifirow chips\" style=\"margin-top:-6px\"><span class=\"chip\">Резервна мережа <b>%s</b> — повернення, якщо нова не підключиться</span></div>", es);
+            break;
+        }
+    }
+    {
+        FILE * sf = fopen("/tuya/data/ui/wifi_scan.txt", "r");
+        if(sf) {
+            char line[300];
+            o = ap(buf, o, cap, "<div class=\"scanlist\">");
+            int cnt = 0;
+            while(fgets(line, sizeof line, sf) && cnt < 24) {
+                size_t n = strlen(line);
+                while(n && (line[n - 1] == '\n' || line[n - 1] == '\r')) line[--n] = 0;
+                char * t1 = strchr(line, '\t');
+                if(!t1) continue;
+                *t1++ = 0;
+                char * t2 = strchr(t1, '\t');
+                if(t2) *t2 = 0;
+                if(!line[0]) continue;
+                char esc[160];
+                html_escape(line, esc, sizeof esc);
+                o = ap(buf, o, cap, "<span class=\"chip\" data-s=\"%s\"><b>%s</b> %s dBm</span>", esc, esc, t1);
+                cnt++;
+            }
+            fclose(sf);
+            o = ap(buf, o, cap, "</div>");
+        }
+    }
+    o = ap(buf, o, cap,
+        "<form method=\"post\" action=\"/wifi\" class=\"wifi-form\">"
+        "<label class=\"field\">SSID <input type=\"text\" id=\"ssid\" name=\"ssid\" value=\"%s\" spellcheck=\"false\" autocapitalize=\"off\" autocomplete=\"off\"></label>"
+        "<label class=\"field\">Пароль <input type=\"password\" name=\"pass\" value=\"\" autocomplete=\"new-password\"></label>"
+        "<div class=\"actions\"><button type=\"submit\">Підключити</button></div></form>"
+        "<p class=\"warn\">Захист: попередня мережа лишається як резервна з нижчим пріоритетом (wpa_supplicant сам повернеться на неї, якщо нова не підключиться), а якщо панель не отримає IP за ~60–90 с — автоматично відновиться останній робочий конфіг (wpa_0_8.conf.good) і перепідключиться.</p>"
+        "<p class=\"sub\" style=\"margin:10px 0 0\"><a href=\"/wifi_scan\">↻ Сканувати мережі</a></p></section>",
+        es_ssid[0] ? es_ssid : "");
+
+    /* btproxy card */
+    {
+        btp_cfg_t bc;
+        btp_cfg_load(&bc);
+        bool run = btp_running();
+        char esc_name[160], esc_area[160], esc_key[200];
+        html_escape(bc.name, esc_name, sizeof esc_name);
+        html_escape(bc.area, esc_area, sizeof esc_area);
+        html_escape(bc.enc, esc_key, sizeof esc_key);
+        o = ap(buf, o, cap,
+            "<section class=\"card\"><h2>Bluetooth-проксі для Home Assistant</h2>"
+            "<div class=\"chips\"><span class=\"chip\">Стан <b>%s</b></span>"
+            "<span class=\"chip\">Порт <b>%d</b></span>"
+            "<span class=\"chip\">BLE-скан <b>активний</b></span></div>"
+            "<form method=\"post\" action=\"/btproxy\" class=\"wifi-form\">"
+            "<input type=\"hidden\" name=\"enabled\" value=\"0\"><label class=\"field\"><input type=\"checkbox\" name=\"enabled\" value=\"1\"%s> Увімкнено</label>"
+            "<label class=\"field\">Назва <input type=\"text\" name=\"name\" value=\"%s\" spellcheck=\"false\"></label>"
+            "<label class=\"field\">Зона (area) <input type=\"text\" name=\"area\" value=\"%s\"></label>"
+            "<label class=\"field\">Порт <input type=\"number\" name=\"port\" value=\"%d\" min=\"1025\" max=\"65535\"></label>"
+            "<label class=\"field\">Ключ шифрування <input type=\"password\" name=\"enc_key\" value=\"%s\" placeholder=\"не задано — без шифрування\" autocomplete=\"new-password\"></label>"
+            "<input type=\"hidden\" name=\"mdns\" value=\"0\"><label class=\"field\"><input type=\"checkbox\" name=\"mdns\" value=\"1\"%s> mDNS (панель без avahi — HA додавати вручну за IP)</label>"
+            "<input type=\"hidden\" name=\"avoid_wifi\" value=\"0\"><label class=\"field\"><input type=\"checkbox\" name=\"avoid_wifi\" value=\"1\"%s> Обходити канали Wi-Fi (на 2.4 ГГц)</label>"
+            "<div class=\"actions\"><button type=\"submit\">Зберегти і перезапустити</button></div></form>"
+            "<p class=\"sub\" style=\"margin:10px 0 0\">HA → Налаштування → Пристрої та служби → Додати інтеграцію → ESPHome → %s : %d%s. "
+            "Сканування BLE працює через вбудований Realtek hci0 (BlueZ), пам'яті ~5 МБ.</p></section>",
+            run ? "працює" : "зупинено", bc.port,
+            bc.enabled ? " checked" : "",
+            esc_name, esc_area, bc.port, esc_key,
+            bc.mdns ? " checked" : "",
+            bc.avoid_wifi ? " checked" : "",
+            es_ip[0] ? es_ip : "192.168.5.140", bc.port,
+            bc.enc[0] ? ", ключ шифрування — як у полі вище" : ", без шифрування");
+    }
+
+    /* zigbee card (radio flashed with NCP firmware, UART->TCP bridge) */
+    {
+        bool up = zb_bridge_up();
+        o = ap(buf, o, cap,
+            "<section class=\"card\"><h2>Zigbee — координатор (NCP)</h2>"
+            "<div class=\"chips\"><span class=\"chip\">Радіо <b>EFR32MG21</b></span>"
+            "<span class=\"chip\">Прошивка <b>EmberZNet 9.1.2 · EZSP v19</b></span>"
+            "<span class=\"chip\">UART→TCP <b>:6638</b></span>"
+            "<span class=\"chip\">Міст <b>%s</b></span></div>"
+            "<p class=\"sub\" style=\"margin:6px 0 0\">ZHA: радіо <b>EZSP</b>, шлях <b>socket://%s:6638</b>. "
+            "Zigbee2MQTT: <b>serial.adapter: ember</b>, <b>port: tcp://%s:6638</b> (свіжий bellows/zigpy — EZSP v19).</p>"
+            "<form method=\"post\" action=\"/zb_restart\"><div class=\"actions\"><button type=\"submit\">Перезапустити міст</button></div></form>"
+            "<p class=\"sub\" style=\"margin:6px 0 0\">⚠ Перепрошивка радіо (bootloader/GPIO) — з інструкції; стоковий дамп і .gbl збережено у бекапах.</p></section>",
+            up ? "працює" : "зупинено", es_ip[0] ? es_ip : "192.168.5.140", es_ip[0] ? es_ip : "192.168.5.140");
+    }
+
+    /* sensor / screen settings */
+    o = ap(buf, o, cap, "<form method=\"post\" action=\"/settings\"><section class=\"card\">"
+        "<h2>Датчики та екран</h2><div class=\"grid\">");
+    for(int i = 0; i < S_COUNT; i++) {
+        setting_t * st = &settings[i];
+        if(st->kind == 0) {
+            o = ap(buf, o, cap, "<label class=\"check\"><input type=\"checkbox\" name=\"%s\" value=\"1\"%s>"
+                "<span class=\"t\">%s<small>%s</small></span></label>",
+                st->key, st->val ? " checked" : "", st->label, st->hint);
+        } else if(st->kind == 1) {
+            o = ap(buf, o, cap, "<label class=\"field\">%s <span class=\"key\">%s · %d–%d</span>"
+                "<input type=\"number\" name=\"%s\" value=\"%d\" min=\"%d\" max=\"%d\" step=\"1\">"
+                "<small>%s</small></label>",
+                st->label, st->key, st->min, st->max,
+                st->key, st->val, st->min, st->max, st->hint);
+        } else {
+            o = ap(buf, o, cap, "<label class=\"field\">%s <span class=\"key\">%s</span>"
+                "<select name=\"%s\">"
+                "<option value=\"0\"%s>Приглушити (до «яскравість у сні»)</option>"
+                "<option value=\"1\"%s>Вимкнути підсвітку</option></select>"
+                "<small>%s</small></label>",
+                st->label, st->key, st->key,
+                st->val == 0 ? " selected" : "", st->val == 1 ? " selected" : "", st->hint);
+        }
+    }
+    o = ap(buf, o, cap, "</div><div class=\"actions\"><button type=\"submit\">Зберегти налаштування</button></div></section></form>");
+
+    /* entities grouped by screen section */
+    static char esc[160];
+    o = ap(buf, o, cap, "<form method=\"post\" action=\"/save\">");
+    for(int g = 0; g < 4; g++) {
+        o = ap(buf, o, cap, "<section class=\"card\"><h2>%s</h2><div class=\"grid\">", ENT_GROUP_NAME[g]);
+        for(int i = ENT_GROUP_START[g]; i < ENT_GROUP_START[g + 1]; i++) {
+            html_escape(ents[i].val, esc, sizeof esc);
+            o = ap(buf, o, cap, "<label class=\"field\">%s <span class=\"key\">%s</span>"
+                "<input type=\"text\" name=\"%s\" value=\"%s\" spellcheck=\"false\" autocomplete=\"off\" autocapitalize=\"off\"></label>",
+                ents[i].label, ents[i].key, ents[i].key, esc);
+        }
+        o = ap(buf, o, cap, "</div></section>");
+    }
+    o = ap(buf, o, cap, "<div class=\"actions\"><button type=\"submit\">Зберегти сутності</button></div></form>"
+        "<p class=\"foot\">entities.ini · settings.ini — /tuya/data/ui · зміни застосовуються за ~5 с</p>"
+        "<script>document.querySelectorAll('.scanlist .chip').forEach(function(e){e.onclick=function(){document.getElementById('ssid').value=e.getAttribute('data-s');};});</script>"
+        "</div></body></html>");
+    return o;
+}
+
+static int web_save(const char * body, size_t blen)
+{
+    FILE * f = fopen(ENT_FILE ".tmp", "w");
+    if(!f) return -1;
+    char * copy = (char *)malloc(blen + 1);
+    if(!copy) { fclose(f); return -1; }
+    memcpy(copy, body, blen); copy[blen] = 0;
+    int changed = 0, lines = 0;
+    char * q = copy;
+    while(q && *q) {
+        char * amp = strchr(q, '&');
+        if(amp) *amp = 0;
+        char * eq = strchr(q, '=');
+        if(eq) {
+            *eq = 0;
+            char key[64], val[128];
+            url_decode(q, key, sizeof key);
+            url_decode(eq + 1, val, sizeof val);
+            char * v = val; while(*v == ' ') v++;
+            size_t vl = strlen(v); while(vl && v[vl - 1] == ' ') v[--vl] = 0;
+            if(ent_find(key)) {
+                if(v[0]) { fprintf(f, "%s=%s\n", key, v); lines++; }
+                changed = 1;
+            }
+        }
+        q = amp ? amp + 1 : NULL;
+    }
+    free(copy);
+    fclose(f);
+    if(!changed) { remove(ENT_FILE ".tmp"); return 0; }
+    chmod(ENT_FILE ".tmp", 0600);
+    if(rename(ENT_FILE ".tmp", ENT_FILE) != 0) { remove(ENT_FILE ".tmp"); return -1; }
+    return lines > 0 ? 1 : 2;
+}
+
+static int settings_index(const char * key)
+{
+    for(int i = 0; i < S_COUNT; i++) if(strcmp(settings[i].key, key) == 0) return i;
+    return -1;
+}
+
+static int web_save_settings(const char * body, size_t blen)
+{
+    /* unchecked checkboxes are absent from the POST body -> 0 */
+    for(int i = 0; i < S_COUNT; i++) if(settings[i].kind == 0) settings[i].val = 0;
+    char * copy = (char *)malloc(blen + 1);
+    if(!copy) return -1;
+    memcpy(copy, body, blen); copy[blen] = 0;
+    int changed = 0;
+    char * q = copy;
+    while(q && *q) {
+        char * amp = strchr(q, '&');
+        if(amp) *amp = 0;
+        char * eq = strchr(q, '=');
+        if(eq) {
+            *eq = 0;
+            char key[64], val[96];
+            url_decode(q, key, sizeof key);
+            url_decode(eq + 1, val, sizeof val);
+            int idx = settings_index(key);
+            if(idx >= 0) {
+                int v = atoi(val);
+                if(v < settings[idx].min) v = settings[idx].min;
+                if(v > settings[idx].max) v = settings[idx].max;
+                settings[idx].val = v;
+                changed = 1;
+            }
+        }
+        q = amp ? amp + 1 : NULL;
+    }
+    free(copy);
+    if(!changed) return 0;
+    FILE * f = fopen(SETTINGS_FILE ".tmp", "w");
+    if(!f) return -1;
+    for(int i = 0; i < S_COUNT; i++) fprintf(f, "%s=%d\n", settings[i].key, settings[i].val);
+    fclose(f);
+    chmod(SETTINGS_FILE ".tmp", 0600);
+    rename(SETTINGS_FILE ".tmp", SETTINGS_FILE);
+    return 1;
+}
+
+static void wifi_scan_run(void)
+{
+    FILE * f = popen("/usr/sbin/wpa_cli -i wlan0 scan >/dev/null 2>&1; sleep 1; /usr/sbin/wpa_cli -i wlan0 scan_results 2>/dev/null", "r");
+    if(!f) return;
+    FILE * o = fopen("/tuya/data/ui/wifi_scan.txt", "w");
+    char seen[24][40];
+    int nseen = 0, first = 1;
+    char line[512];
+    while(fgets(line, sizeof line, f)) {
+        if(first) { first = 0; if(strstr(line, "bssid")) continue; }
+        size_t n = strlen(line);
+        while(n && (line[n - 1] == '\n' || line[n - 1] == '\r')) line[--n] = 0;
+        /* bssid \t freq \t signal \t flags \t ssid */
+        char * p1 = strchr(line, '\t'); if(!p1) continue; *p1++ = 0;
+        char * p2 = strchr(p1, '\t'); if(!p2) continue; *p2++ = 0;
+        char * p3 = strchr(p2, '\t'); if(!p3) continue; *p3++ = 0;
+        char * ssid = strchr(p3, '\t'); if(!ssid) continue; ssid++;
+        if(!ssid[0]) continue;
+        int dup = 0;
+        for(int i = 0; i < nseen; i++) if(strcmp(seen[i], ssid) == 0) { dup = 1; break; }
+        if(dup) continue;
+        if(nseen >= 24) continue;
+        snprintf(seen[nseen++], sizeof seen[0], "%.39s", ssid);
+        const char * sec = strstr(p3, "WPA3") ? "WPA3" : strstr(p3, "WPA2") ? "WPA2" : strstr(p3, "WPA") ? "WPA" : "відкрита";
+        if(o) fprintf(o, "%s\t%s\t%s\n", ssid, p2, sec);
+    }
+    if(o) fclose(o);
+    pclose(f);
+}
+
+static int wifi_read_nets(const char * path, wifi_net_t * out, int maxn)
+{
+    FILE * f = fopen(path, "r");
+    if(!f) return 0;
+    char line[256];
+    int in = 0, n = 0;
+    wifi_net_t cur;
+    memset(&cur, 0, sizeof cur);
+    while(fgets(line, sizeof line, f)) {
+        if(!in) {
+            if(strstr(line, "network=")) { in = 1; memset(&cur, 0, sizeof cur); strncpy(cur.block, line, sizeof cur.block - 1); }
+            else if(n < maxn && (strstr(line, "ssid=") || strstr(line, "psk=") || strstr(line, "key_mgmt="))) {
+                /* tuya's original single-block wpa conf without network={ wrapper */
+                in = 1; memset(&cur, 0, sizeof cur);
+                strncpy(cur.block, line, sizeof cur.block - 1);
+            }
+            if(!in) continue;
+            line[0] = 0;
+        }
+        if(in) {
+            size_t l = strlen(cur.block);
+            if(l < sizeof cur.block - 2) strncat(cur.block, line, sizeof cur.block - l - 1);
+            if(in && cur.block[0] && !strstr(cur.block, "network=")) {
+                /* wrapped: add closing brace when we synthesize it below */
+            }
+            char * sp = strstr(line, "ssid=\"");
+            if(sp && !cur.ssid[0]) {
+                sp += 6; char * e = strchr(sp, '"');
+                if(e) { size_t k = (size_t)(e - sp); if(k > 63) k = 63; memcpy(cur.ssid, sp, k); cur.ssid[k] = 0; }
+            }
+            if(strchr(line, '}')) {
+                in = 0;
+                if(!strstr(cur.block, "network=")) {
+                    /* synthesized from bare tuya lines: wrap */
+                    char tmp[768];
+                    snprintf(tmp, sizeof tmp, "network={\n%s}\n", cur.block);
+                    memcpy(cur.block, tmp, sizeof cur.block);
+                }
+                if(n < maxn) out[n++] = cur;
+            }
+        }
+    }
+    if(in && cur.ssid[0] && n < maxn) { if(!strstr(cur.block, "network=")) { char tmp[768]; snprintf(tmp, sizeof tmp, "network={\n%s}\n", cur.block); memcpy(cur.block, tmp, sizeof cur.block); } out[n++] = cur; }
+    fclose(f);
+    return n;
+}
+
+static void web_wifi_save(const char * body, size_t blen)
+{
+    char ssid[72] = "", pass[80] = "";
+    char * copy = (char *)malloc(blen + 32);
+    if(!copy) return;
+    memcpy(copy, body, blen);
+    copy[blen] = 0;
+    char * q = copy;
+    while(q && *q) {
+        char * amp = strchr(q, '&');
+        if(amp) *amp = 0;
+        char * eq = strchr(q, '=');
+        if(eq) {
+            *eq = 0;
+            char k[24], v[128];
+            url_decode(q, k, sizeof k);
+            url_decode(eq + 1, v, sizeof v);
+            if(strcmp(k, "ssid") == 0) snprintf(ssid, sizeof ssid, "%s", v);
+            else if(strcmp(k, "pass") == 0) snprintf(pass, sizeof pass, "%s", v);
+        }
+        q = amp ? amp + 1 : NULL;
+    }
+    free(copy);
+    for(char * c = ssid; *c; c++) if(*c == '"' || *c == '\n' || *c == '\r') *c = ' ';
+    for(char * c = pass; *c; c++) if(*c == '"' || *c == '\n' || *c == '\r') *c = ' ';
+    if(!ssid[0]) return;
+
+    const char * CONF = "/tuya/data/wpa_0_8.conf";
+    wifi_net_t nets[4];
+    int nn = wifi_read_nets(CONF, nets, 4);
+    /* only a config that is currently working may become the known-good fallback */
+    if(wifi_iface_up()) system("cp /tuya/data/wpa_0_8.conf /tuya/data/wpa_0_8.conf.good 2>/dev/null");
+    system("cp /tuya/data/wpa_0_8.conf /tuya/data/wpa_0_8.conf.bak 2>/dev/null");
+
+    FILE * f = fopen(CONF, "w");
+    if(!f) return;
+    fprintf(f, "ctrl_interface=/var/run/wpa_supplicant\nupdate_config=1\n");
+    fprintf(f, "network={\n\tscan_ssid=1\n\tssid=\"%s\"\n", ssid);
+    if(pass[0]) fprintf(f, "\tpsk=\"%s\"\n", pass);
+    else fprintf(f, "\tkey_mgmt=NONE\n");
+    fprintf(f, "\tpriority=10\n}\n");
+    /* keep the previous network(s) as lower-priority fallback, so wpa_supplicant
+       falls back on its own when the new SSID/password does not associate */
+    for(int i = 0; i < nn; i++) {
+        if(strcmp(nets[i].ssid, ssid) == 0) continue;
+        char * pr = strstr(nets[i].block, "priority=");
+        if(pr) {
+            pr[9] = '1';
+            if(pr[10] >= '0' && pr[10] <= '9') memmove(pr + 10, pr + 11, strlen(pr + 11) + 1);
+        }
+        fputs(nets[i].block, f);
+        if(nets[i].block[strlen(nets[i].block) - 1] != '\n') fputc('\n', f);
+    }
+    fclose(f);
+    chmod(CONF, 0600);
+
+    /* apply after the HTTP response went out; 50 s later: if the panel is not
+       associated + has no IP, restore the known-good config and reconnect */
+    system("(sleep 2; /usr/sbin/wpa_cli -i wlan0 reconfigure >/dev/null 2>&1; sleep 5; killall udhcpc 2>/dev/null; udhcpc -b -t 8 -i wlan0 >/dev/null 2>&1; sleep 50; "
+           "if ! /usr/sbin/wpa_cli -i wlan0 status 2>/dev/null | grep -q wpa_state=COMPLETED || ! ip -4 addr show wlan0 2>/dev/null | grep -q 'inet '; then "
+           "cp /tuya/data/wpa_0_8.conf.good /tuya/data/wpa_0_8.conf 2>/dev/null; /usr/sbin/wpa_cli -i wlan0 reconfigure >/dev/null 2>&1; sleep 5; killall udhcpc 2>/dev/null; udhcpc -b -t 8 -i wlan0 >/dev/null 2>&1; fi) >/dev/null 2>&1 &");
+}
+
+#define BTP_CONF "/tuya/data/ui/btproxy.conf"
+
+static void btp_cfg_load(btp_cfg_t * c)
+{
+    memset(c, 0, sizeof *c);
+    c->port = 6053; c->avoid_wifi = 1;
+    snprintf(c->name, sizeof c->name, "tpp05-panel");
+    FILE * f = fopen(BTP_CONF, "r");
+    if(!f) return;
+    char line[256];
+    while(fgets(line, sizeof line, f)) {
+        char * nl = strchr(line, '\n'); if(nl) *nl = 0;
+        char * nl2 = strchr(line, '\r'); if(nl2) *nl2 = 0;
+        char * eq = strchr(line, '=');
+        if(!eq) continue;
+        *eq++ = 0;
+        if(strcmp(line, "enabled") == 0) c->enabled = atoi(eq);
+        else if(strcmp(line, "mdns") == 0) c->mdns = atoi(eq);
+        else if(strcmp(line, "avoid_wifi") == 0) c->avoid_wifi = atoi(eq);
+        else if(strcmp(line, "port") == 0) { int v = atoi(eq); if(v > 1024 && v < 65536) c->port = v; }
+        else if(strcmp(line, "name") == 0) snprintf(c->name, sizeof c->name, "%.39s", eq);
+        else if(strcmp(line, "area") == 0) snprintf(c->area, sizeof c->area, "%.39s", eq);
+        else if(strcmp(line, "enc_key") == 0) snprintf(c->enc, sizeof c->enc, "%.79s", eq);
+    }
+    fclose(f);
+}
+
+static bool btp_running(void)
+{
+    FILE * f = popen("pidof btproxy 2>/dev/null", "r");
+    if(!f) return false;
+    char b[64] = {0};
+    bool r = fgets(b, sizeof b, f) && b[0];
+    pclose(f);
+    return r;
+}
+
+static bool zb_bridge_up(void)
+{
+    FILE * f = popen("netstat -lnt 2>/dev/null | grep -q ':6638 '", "r");
+    if(!f) return false;
+    int rc = pclose(f);
+    return rc == 0;
+}
+
+static void web_btp_save(const char * body, size_t blen)
+{
+    btp_cfg_t c;
+    btp_cfg_load(&c);
+    c.enabled = 0; c.mdns = 0; c.avoid_wifi = 0;
+    char * copy = (char *)malloc(blen + 32);
+    if(!copy) return;
+    memcpy(copy, body, blen); copy[blen] = 0;
+    char * q = copy;
+    while(q && *q) {
+        char * amp = strchr(q, '&'); if(amp) *amp = 0;
+        char * eq = strchr(q, '=');
+        if(eq) {
+            *eq = 0;
+            char k[24], v[128];
+            url_decode(q, k, sizeof k);
+            url_decode(eq + 1, v, sizeof v);
+            if(strcmp(k, "enabled") == 0) c.enabled = atoi(v);
+            else if(strcmp(k, "mdns") == 0) c.mdns = atoi(v);
+            else if(strcmp(k, "avoid_wifi") == 0) c.avoid_wifi = atoi(v);
+            else if(strcmp(k, "port") == 0) { int p = atoi(v); if(p > 1024 && p < 65536) c.port = p; }
+            else if(strcmp(k, "name") == 0) snprintf(c.name, sizeof c.name, "%s", v);
+            else if(strcmp(k, "area") == 0) snprintf(c.area, sizeof c.area, "%s", v);
+            else if(strcmp(k, "enc_key") == 0) snprintf(c.enc, sizeof c.enc, "%s", v);
+        }
+        q = amp ? amp + 1 : NULL;
+    }
+    free(copy);
+    char * fields[] = {c.name, c.area, c.enc};
+    for(int i = 0; i < 3; i++)
+        for(char * ch = fields[i]; *ch; ch++)
+            if(*ch == '\n' || *ch == '\r' || *ch == '"' || *ch == '\'' || *ch == '$' || *ch == '`' || *ch == '\\') *ch = ' ';
+    FILE * f = fopen(BTP_CONF, "w");
+    if(!f) return;
+    fprintf(f, "enabled=%d\nname=%s\narea=%s\nport=%d\nmdns=%d\navoid_wifi=%d\nenc_key=%s\n",
+            c.enabled ? 1 : 0, c.name[0] ? c.name : "tpp05-panel", c.area, c.port, c.mdns ? 1 : 0,
+            c.avoid_wifi ? 1 : 0, c.enc);
+    fclose(f);
+    chmod(BTP_CONF, 0600);
+    system("/tuya/data/bin/btproxy_ctl.sh restart >/dev/null 2>&1 &");
+}
+
+static void web_respond(int c, int code, const char * ctype, const char * body, size_t blen)
+{
+    char hdr[256];
+    int hl = snprintf(hdr, sizeof hdr,
+        "HTTP/1.1 %d %s\r\nContent-Type: %s\r\nContent-Length: %zu\r\nConnection: close\r\nCache-Control: no-store\r\n\r\n",
+        code, code == 200 ? "OK" : (code == 303 ? "See Other" : "Not Found"), ctype, blen);
+    send(c, hdr, (size_t)hl, 0);
+    if(blen) send(c, body, blen, 0);
+}
+
+static void web_redirect(int c, const char * to)
+{
+    char hdr[256];
+    int hl = snprintf(hdr, sizeof hdr,
+        "HTTP/1.1 303 See Other\r\nLocation: %s\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", to);
+    send(c, hdr, (size_t)hl, 0);
+}
+
+static void * web_thread(void * arg)
+{
+    (void)arg;
+    int srv = socket(AF_INET, SOCK_STREAM, 0);
+    if(srv < 0) return NULL;
+    int one = 1; setsockopt(srv, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+    struct sockaddr_in sa; memset(&sa, 0, sizeof sa);
+    sa.sin_family = AF_INET; sa.sin_addr.s_addr = htonl(INADDR_ANY); sa.sin_port = htons(8080);
+    if(bind(srv, (struct sockaddr *)&sa, sizeof sa) != 0 || listen(srv, 8) != 0) {
+        fprintf(stderr, "web: bind/listen failed\n"); close(srv); return NULL;
+    }
+    fprintf(stderr, "web: listening on :8080\n");
+    static char req[16384];
+    static char page[32768];
+    for(;;) {
+        int c = accept(srv, NULL, NULL);
+        if(c < 0) continue;
+        struct timeval tv = {4, 0};
+        setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+        size_t len = 0;
+        while(len < sizeof(req) - 1) {
+            ssize_t r = recv(c, req + len, sizeof(req) - 1 - len, 0);
+            if(r <= 0) break;
+            len += (size_t)r; req[len] = 0;
+            char * he = strstr(req, "\r\n\r\n");
+            if(he) {
+                size_t hlen = (size_t)(he - req) + 4, clen = 0;
+                char * cl = strstr(req, "Content-Length:");
+                if(!cl) cl = strstr(req, "content-length:");
+                if(cl) clen = (size_t)strtoul(cl + 15, NULL, 10);
+                if(len >= hlen + clen) break;
+            }
+        }
+        if(len == 0) { close(c); continue; }
+        char method[8] = {0}, path[64] = {0};
+        sscanf(req, "%7s %63s", method, path);
+        char * he = strstr(req, "\r\n\r\n");
+        char * body = he ? he + 4 : NULL;
+        size_t blen = (body && (size_t)(body - req) <= len) ? len - (size_t)(body - req) : 0;
+
+        if(strcmp(method, "GET") == 0 && (strcmp(path, "/") == 0 || strcmp(path, "/index.html") == 0)) {
+            size_t plen = web_page(page, sizeof page);
+            web_respond(c, 200, "text/html; charset=utf-8", page, plen);
+        } else if(strcmp(method, "POST") == 0 && strcmp(path, "/save") == 0 && body) {
+            web_save(body, blen);
+            ents_dirty = 1;
+            web_redirect(c, "/");
+        } else if(strcmp(method, "POST") == 0 && strcmp(path, "/settings") == 0 && body) {
+            web_save_settings(body, blen);
+            web_redirect(c, "/");
+        } else if(strcmp(method, "POST") == 0 && strcmp(path, "/zb_restart") == 0) {
+            system("killall socat 2>/dev/null");
+            web_redirect(c, "/");
+        } else if(strcmp(method, "POST") == 0 && strcmp(path, "/btproxy") == 0 && body) {
+            web_btp_save(body, blen);
+            web_redirect(c, "/");
+        } else if(strcmp(method, "GET") == 0 && strcmp(path, "/wifi_scan") == 0) {
+            wifi_scan_run();
+            web_redirect(c, "/");
+        } else if(strcmp(method, "POST") == 0 && strcmp(path, "/wifi") == 0 && body) {
+            web_wifi_save(body, blen);
+            web_redirect(c, "/");
+        } else if(strcmp(method, "GET") == 0 && strcmp(path, "/state") == 0) {
+            char js[512];
+            int n = snprintf(js, sizeof js,
+                "{\"lux\":%.2f,\"distance_mm\":%d,\"presence\":%d,\"brightness\":%d,\"sleeping\":%d,"
+                "\"dark\":%d,\"theme_mode\":%d,\"ha_fail\":%d}\n",
+                lux_sm, dist_mm, presence_now, backlight_now, screen_sleeping,
+                (int)is_dark, theme_mode, ha_fail);
+            web_respond(c, 200, "application/json", js, (size_t)n);
+        } else {
+            web_respond(c, 404, "text/plain; charset=utf-8", "Not found", 9);
+        }
+        close(c);
+    }
+    return NULL;
+}
+
+/* ---- tiny helpers ---- */
+static lv_font_t * load_font(const char * file, int32_t size, size_t cache)
+{
+    char path[256];
+    snprintf(path, sizeof(path), "%s%s", FONT_DIR, file);
+    FILE *fp = fopen(path, "rb");
+    if (!fp) { fprintf(stderr, "font open failed: %s\n", path); return NULL; }
+    fseek(fp, 0, SEEK_END);
+    long n = ftell(fp);
+    fseek(fp, 0, SEEK_SET);
+    void *buf = malloc((size_t)n);
+    if (!buf) { fclose(fp); return NULL; }
+    if (fread(buf, 1, (size_t)n, fp) != (size_t)n) { fclose(fp); free(buf); return NULL; }
+    fclose(fp);
+    lv_font_t *f = lv_tiny_ttf_create_data_ex(buf, (size_t)n, size, LV_FONT_KERNING_NORMAL, cache);
+    if (!f) fprintf(stderr, "tiny_ttf create failed: %s\n", path);
+    return f; /* buf intentionally kept: font references it for process lifetime */
+}
+
+static lv_obj_t * mk_label(lv_obj_t * parent, const lv_font_t * font, uint32_t color, const char * text)
+{
+    lv_obj_t * l = lv_label_create(parent);
+    lv_label_set_text(l, text);
+    if (font) lv_obj_set_style_text_font(l, font, 0);
+    lv_obj_set_style_text_color(l, lv_color_hex(color), 0);
+    return l;
+}
+
+static void style_card(lv_obj_t * o, int32_t radius)
+{
+    lv_obj_set_style_radius(o, radius, 0);
+    lv_obj_set_style_border_width(o, 0, 0);
+    lv_obj_set_style_pad_all(o, 0, 0);
+    lv_obj_remove_flag(o, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(o, LV_OBJ_FLAG_CLICKABLE);
+}
+
+static void theme_btn_cb(lv_event_t * e);
+static void update_pv_chart(void);
+
+/* ---- theme ---- */
+static void apply_theme(void)
+{
+    bool dark = is_dark;
+    uint32_t text_primary = dark ? COL_WHITE : COL_BLACK;
+    uint32_t text_sec     = dark ? COL_GRAY_BORDER : COL_GRAY_TEXT;
+    uint32_t card_bg      = dark ? COL_CARD_BG_D : COL_CARD_BG_L;
+    uint32_t pill_bg      = dark ? COL_PILL_BG_D : COL_WHITE;
+
+    lv_obj_t * scr = lv_screen_active();
+    lv_obj_set_style_bg_color(scr, lv_color_hex(dark ? COL_BLACK : COL_GRAY_LIGHT), 0);
+    lv_obj_set_style_text_color(title_label, lv_color_hex(text_primary), 0);
+    lv_obj_set_style_text_color(graph_title, lv_color_hex(text_primary), 0);
+    lv_obj_set_style_text_color(pv_day_lbl, lv_color_hex(text_primary), 0);
+    lv_obj_set_style_text_color(pv_rem_lbl, lv_color_hex(text_primary), 0);
+    lv_obj_set_style_text_color(y_scale_max, lv_color_hex(text_sec), 0);
+    lv_obj_set_style_text_color(y_scale_mid, lv_color_hex(text_sec), 0);
+    lv_obj_set_style_text_color(y_scale_zero, lv_color_hex(text_sec), 0);
+
+    lv_obj_set_style_text_color(pct_label, lv_color_hex(text_primary), 0);
+    lv_obj_set_style_text_color(home_value, lv_color_hex(text_primary), 0);
+    lv_obj_set_style_text_color(pv_value, lv_color_hex(text_primary), 0);
+    lv_obj_set_style_text_color(batt_val_card, lv_color_hex(text_primary), 0);
+    lv_obj_set_style_text_color(batt_voltage_lbl, lv_color_hex(text_sec), 0);
+    lv_obj_set_style_text_color(batt_power_lbl, lv_color_hex(text_sec), 0);
+
+    lv_obj_set_style_bg_color(battery_card, lv_color_hex(card_bg), 0);
+    lv_obj_set_style_bg_opa(battery_card, LV_OPA_50, 0);
+
+    lv_obj_t *pills[] = {pill_home, pill_pv, pill_batt};
+    for (int i = 0; i < 3; i++) {
+        lv_obj_set_style_bg_color(pills[i], lv_color_hex(pill_bg), 0);
+        lv_obj_set_style_bg_opa(pills[i], LV_OPA_50, 0);
+    }
+
+    lv_obj_set_style_text_color(theme_btn_lbl, lv_color_hex(text_primary), 0);
+    lv_label_set_text(theme_btn_lbl, dark ? "\uE518" : "\uE51C");
+}
+
+static void theme_btn_cb(lv_event_t * e)
+{
+    (void)e;
+    is_dark = !is_dark;
+    apply_theme();
+    update_pv_chart();
+}
+
+/* ---- pv chart (ported from yaml update_pv_chart) ---- */
+static void update_pv_chart(void)
+{
+    int count = pv_count;
+    uint32_t grid_color = is_dark ? COL_GRAY_TEXT : COL_GRAY_BORDER;
+    uint32_t line_color = COL_ORANGE;
+
+    lv_canvas_fill_bg(pv_canvas, lv_color_hex(COL_BLACK), LV_OPA_TRANSP);
+
+    float max_val = 0.5f;
+    for (int i = 0; i < count; i++) if (pv_history[i] > max_val) max_val = pv_history[i];
+
+    lv_label_set_text_fmt(y_scale_max, "%.1f", max_val);
+    lv_label_set_text_fmt(y_scale_mid, "%.1f", max_val / 2.0f);
+    lv_label_set_text(y_scale_zero, "0.0");
+
+    lv_layer_t layer;
+    lv_canvas_init_layer(pv_canvas, &layer);
+
+    lv_draw_line_dsc_t grid_dsc;
+    lv_draw_line_dsc_init(&grid_dsc);
+    grid_dsc.color = lv_color_hex(grid_color);
+    grid_dsc.width = 1;
+
+    grid_dsc.p1.x = 0; grid_dsc.p1.y = 4; grid_dsc.p2.x = CANVAS_W; grid_dsc.p2.y = 4;
+    lv_draw_line(&layer, &grid_dsc);
+    grid_dsc.p1.y = CANVAS_H / 2; grid_dsc.p2.y = CANVAS_H / 2;
+    lv_draw_line(&layer, &grid_dsc);
+    grid_dsc.p1.y = CANVAS_H - 2; grid_dsc.p2.y = CANVAS_H - 2;
+    lv_draw_line(&layer, &grid_dsc);
+
+    if (count > 1) {
+        float x_step = (float)(CANVAS_W - 1) / 55.0f;
+
+        lv_draw_line_dsc_t fill_dsc;
+        lv_draw_line_dsc_init(&fill_dsc);
+        fill_dsc.color = lv_color_hex(line_color);
+        fill_dsc.width = 1;
+        fill_dsc.opa = LV_OPA_COVER;
+
+        lv_draw_line_dsc_t line_dsc;
+        lv_draw_line_dsc_init(&line_dsc);
+        line_dsc.color = lv_color_hex(line_color);
+        line_dsc.width = 3;
+        line_dsc.round_start = true;
+        line_dsc.round_end = true;
+
+        for (int i = 0; i < count - 1; i++) {
+            float val1 = pv_history[i];
+            float val2 = pv_history[i + 1];
+            float y1 = (CANVAS_H - 4.0f) - (val1 / max_val) * (CANVAS_H - 8.0f);
+            float y2 = (CANVAS_H - 4.0f) - (val2 / max_val) * (CANVAS_H - 8.0f);
+            int x1 = (int)(i * x_step);
+            int x2 = (int)((i + 1) * x_step);
+
+            for (int x = x1; x <= x2; x++) {
+                float factor = (x2 == x1) ? 0.0f : (float)(x - x1) / (x2 - x1);
+                float y_curr = y1 + factor * (y2 - y1);
+                fill_dsc.p1.x = x; fill_dsc.p1.y = (int)y_curr;
+                fill_dsc.p2.x = x; fill_dsc.p2.y = CANVAS_H - 2;
+                lv_draw_line(&layer, &fill_dsc);
+            }
+            line_dsc.p1.x = x1; line_dsc.p1.y = (int)y1;
+            line_dsc.p2.x = x2; line_dsc.p2.y = (int)y2;
+            lv_draw_line(&layer, &line_dsc);
+        }
+    }
+    lv_canvas_finish_layer(pv_canvas, &layer);
+}
+
+/* ---- value updates (placeholder-aware) ---- */
+/* ================= time-based theme (Kyiv, EU DST) ================= */
+static int last_sunday_dom(int year, int mon0)
+{
+    struct tm t; memset(&t, 0, sizeof t);
+    t.tm_year = year - 1900; t.tm_mon = mon0; t.tm_mday = 31; t.tm_hour = 12;
+    time_t tt = timegm(&t);
+    struct tm r; gmtime_r(&tt, &r);
+    return r.tm_mday - r.tm_wday;
+}
+
+static int kyiv_hour(void)
+{
+    time_t now = time(NULL);
+    struct tm t; gmtime_r(&now, &t);
+    int y = t.tm_year + 1900;
+    struct tm a, b;
+    memset(&a, 0, sizeof a); memset(&b, 0, sizeof b);
+    a.tm_year = y - 1900; a.tm_mon = 2; a.tm_mday = last_sunday_dom(y, 2); a.tm_hour = 1;
+    b.tm_year = y - 1900; b.tm_mon = 9; b.tm_mday = last_sunday_dom(y, 9); b.tm_hour = 1;
+    time_t ta = timegm(&a), tb = timegm(&b);
+    int off = 2 + ((now >= ta && now < tb) ? 1 : 0);
+    return (t.tm_hour + off) % 24;
+}
+
+static int last_auto_dark = -1;
+
+static void theme_check_time(void)
+{
+    if(theme_mode != 0) return;              /* fixed light/dark in config */
+    int h = kyiv_hour();
+    int want_dark = (h < 7 || h >= 19) ? 1 : 0;
+    if(settings[S_LUX_THEME].val) {
+        if(lux_sm >= 0) {
+            float th = (float)settings[S_LUX_THRESH].val;
+            if(lux_sm < th) last_lux_dark = 1;
+            else if(lux_sm > th * 1.6f) last_lux_dark = 0;
+        }
+        if(last_lux_dark) want_dark = 1;
+    } else {
+        last_lux_dark = 0;
+    }
+    if(want_dark != last_auto_dark) {
+        last_auto_dark = want_dark;
+        if((bool)want_dark != is_dark) { is_dark = (bool)want_dark; apply_theme(); update_pv_chart(); }
+    }
+}
+
+/* ================= charge arrow pulse animation ================= */
+static bool charge_anim_on = false;
+
+static void anim_opa_cb(void * var, int32_t v)
+{
+    lv_obj_set_style_opa((lv_obj_t *)var, (lv_opa_t)v, 0);
+}
+
+static void charge_anim_set(bool run)
+{
+    if(run == charge_anim_on) return;
+    if(run) {
+        lv_anim_t a;
+        lv_anim_init(&a);
+        lv_anim_set_var(&a, batt_dir_icon);
+        lv_anim_set_values(&a, LV_OPA_20, LV_OPA_COVER);
+        lv_anim_set_duration(&a, 650);
+        lv_anim_set_playback_duration(&a, 650);
+        lv_anim_set_repeat_count(&a, LV_ANIM_REPEAT_INFINITE);
+        lv_anim_set_exec_cb(&a, anim_opa_cb);
+        lv_anim_start(&a);
+        charge_anim_on = true;
+    } else {
+        lv_anim_delete(batt_dir_icon, anim_opa_cb);
+        lv_obj_set_style_opa(batt_dir_icon, LV_OPA_COVER, 0);
+        charge_anim_on = false;
+    }
+}
+
+static void ui_update_values(void)
+{
+    if (isnan(st.battery_pct)) {
+        lv_label_set_text(pct_label, "--%");
+        lv_arc_set_value(batt_arc, 0);
+        lv_bar_set_value(battery_bar, 0, LV_ANIM_OFF);
+    } else {
+        float v = st.battery_pct;
+        lv_label_set_text_fmt(pct_label, "%.0f%%", v);
+        lv_arc_set_value(batt_arc, (int)v);
+        lv_bar_set_value(battery_bar, (int)v, LV_ANIM_OFF);
+        uint32_t color = (v <= 30.0f) ? COL_RED : ((v <= 65.0f) ? COL_YELLOW : COL_GREEN);
+        lv_obj_set_style_arc_color(batt_arc, lv_color_hex(color), LV_PART_INDICATOR);
+        lv_obj_set_style_text_color(batt_icon_lbl, lv_color_hex(color), 0);
+        lv_obj_set_style_bg_color(battery_bar, lv_color_hex(color), LV_PART_INDICATOR);
+    }
+
+    if (isnan(st.pv_power)) {
+        lv_label_set_text(pv_value, "-- Вт");
+        lv_arc_set_value(pv_arc, 0);
+    } else {
+        float v = st.pv_power;
+        if (v >= 1000.0f) lv_label_set_text_fmt(pv_value, "%.1f кВт", v / 1000.0f);
+        else lv_label_set_text_fmt(pv_value, "%.0f Вт", v);
+        uint32_t color = (v > 10.0f) ? COL_ORANGE : COL_GRAY_TEXT;
+        lv_obj_set_style_arc_color(pv_arc, lv_color_hex(color), LV_PART_INDICATOR);
+        lv_obj_set_style_text_color(pv_icon_lbl, lv_color_hex(color), 0);
+        int pct = (int)((v / 8000.0f) * 100.0f);
+        lv_arc_set_value(pv_arc, pct > 100 ? 100 : pct);
+    }
+
+    if (isnan(st.home_power)) {
+        lv_label_set_text(home_value, "-- Вт");
+        lv_arc_set_value(home_arc, 0);
+    } else {
+        float v = st.home_power;
+        if (v >= 1000.0f) lv_label_set_text_fmt(home_value, "%.1f кВт", v / 1000.0f);
+        else lv_label_set_text_fmt(home_value, "%.0f Вт", v);
+        uint32_t color = (v < 1500.0f) ? COL_GREEN : ((v < 3500.0f) ? COL_YELLOW : COL_RED);
+        lv_obj_set_style_arc_color(home_arc, lv_color_hex(color), LV_PART_INDICATOR);
+        lv_obj_set_style_text_color(home_icon_lbl, lv_color_hex(color), 0);
+        int pct = (int)((v / 5000.0f) * 100.0f);
+        lv_arc_set_value(home_arc, pct > 100 ? 100 : pct);
+    }
+
+    if (isnan(st.batt_voltage)) lv_label_set_text(batt_voltage_lbl, "-- В");
+    else lv_label_set_text_fmt(batt_voltage_lbl, "%.1f В", st.batt_voltage);
+
+    if (isnan(st.battery_power)) lv_label_set_text(batt_power_lbl, "-- Вт");
+    else {
+        float v = st.battery_power;
+        if (fabsf(v) >= 1000.0f) lv_label_set_text_fmt(batt_power_lbl, "%.2f кВт", v / 1000.0f);
+        else lv_label_set_text_fmt(batt_power_lbl, "%.0f Вт", v);
+    }
+
+    if (isnan(st.pv_day)) lv_label_set_text(pv_day_lbl, "Сьогодні: -- кВт·г");
+    else lv_label_set_text_fmt(pv_day_lbl, "Сьогодні: %.1f кВт·г", st.pv_day);
+    if (isnan(st.pv_rem)) lv_label_set_text(pv_rem_lbl, "Залишок: -- кВт·г");
+    else lv_label_set_text_fmt(pv_rem_lbl, "Залишок: %.1f кВт·г", st.pv_rem);
+
+    if(isnan(st.bms_rem_cap)) lv_label_set_text(batt_val_card, "-- А/г");
+    else lv_label_set_text_fmt(batt_val_card, "%.1f А/г", st.bms_rem_cap);
+    /* inverter mode */
+    if(st.inv_priority[0] && strcmp(st.inv_priority, "unknown") != 0) {
+        if(strstr(st.inv_priority, "PV-Battery-Utility") || strcmp(st.inv_priority, "SBU") == 0) {
+            lv_label_set_text(status_label, "SBU");
+            lv_obj_set_style_text_color(status_label, lv_color_hex(COL_GREEN), 0);
+        } else if(strstr(st.inv_priority, "PV-Utility-Battery") || strcmp(st.inv_priority, "SUB") == 0) {
+            lv_label_set_text(status_label, "SUB");
+            lv_obj_set_style_text_color(status_label, lv_color_hex(COL_ORANGE), 0);
+        } else {
+            const char *m = st.inv_priority;
+            if(strncmp(m, "PV-", 3) == 0) m += 3;
+            lv_label_set_text(status_label, m);
+            lv_obj_set_style_text_color(status_label, lv_color_hex(COL_GRAY_TEXT), 0);
+        }
+    }
+
+    /* battery time info + direction icon */
+    bool have_date = st.batt_completion_date[0] && strcmp(st.batt_completion_date, "unknown") != 0;
+    if(strcmp(st.batt_status, "Заряджання") == 0) {
+        if(have_date) lv_label_set_text_fmt(time_info_label, "Повний заряд через %s (%s)", st.batt_time_readable, st.batt_completion_date);
+        else lv_label_set_text_fmt(time_info_label, "Повний заряд через %s", st.batt_time_readable);
+        lv_label_set_text(batt_dir_icon, "\uE5D8");
+        lv_obj_set_style_text_color(batt_dir_icon, lv_color_hex(COL_GREEN), 0);
+        charge_anim_set(true);
+    } else if(strcmp(st.batt_status, "Розряджання") == 0) {
+        if(have_date) lv_label_set_text_fmt(time_info_label, "Розрядиться через %s (до %s)", st.batt_time_readable, st.batt_completion_date);
+        else lv_label_set_text_fmt(time_info_label, "Розрядиться через %s", st.batt_time_readable);
+        lv_label_set_text(batt_dir_icon, "\uE5DB");
+        lv_obj_set_style_text_color(batt_dir_icon, lv_color_hex(COL_RED), 0);
+        charge_anim_set(false);
+    } else {
+        lv_label_set_text(time_info_label, "Батарея в очікуванні");
+        lv_label_set_text(batt_dir_icon, "");
+        charge_anim_set(false);
+    }
+
+    /* warning icon */
+    bool warn = strstr(st.inv_system_status, "Running with Warnings") != NULL;
+    lv_label_set_text(lbl_main_warning_icon, warn ? "\uE000" : "\uE5CA");
+    lv_obj_set_style_text_color(lbl_main_warning_icon, lv_color_hex(warn ? COL_RED : COL_GREEN), 0);
+
+}
+
+/* ================= overlays (BMS / home power / inverter) ================= */
+static void ui_update_wifi(void)
+{
+    wifi_info_t w;
+    wifi_info_get(&w);
+    lv_label_set_text(lbl_wifi_ssid, w.ssid[0] ? w.ssid : "—");
+    if(w.ok) {
+        lv_label_set_text(lbl_wifi_state, "Підключено");
+        lv_obj_set_style_text_color(lbl_wifi_state, lv_color_hex(COL_GREEN), 0);
+    } else {
+        char st[72];
+        if(w.state[0]) snprintf(st, sizeof st, "Немає з'єднання (%s)", w.state);
+        else snprintf(st, sizeof st, "Немає з'єднання");
+        lv_label_set_text(lbl_wifi_state, st);
+        lv_obj_set_style_text_color(lbl_wifi_state, lv_color_hex(COL_RED), 0);
+    }
+    lv_label_set_text_fmt(lbl_wifi_ip, "IP: %s", w.ip[0] ? w.ip : "—");
+    char gw[40];
+    wifi_default_gw(gw, sizeof gw);
+    lv_label_set_text_fmt(lbl_wifi_gw, "Шлюз: %s", gw[0] ? gw : "—");
+    if(w.rssi) {
+        int q = 2 * (w.rssi + 100);
+        if(q < 0) q = 0;
+        if(q > 100) q = 100;
+        lv_label_set_text_fmt(lbl_wifi_sig, "Сигнал: %d dBm (%d%%)", w.rssi, q);
+    } else lv_label_set_text(lbl_wifi_sig, "Сигнал: —");
+    if(w.speed || w.freq) lv_label_set_text_fmt(lbl_wifi_link, "З'єднання: %d Мбіт/с, %d МГц", w.speed, w.freq);
+    else lv_label_set_text(lbl_wifi_link, "З'єднання: —");
+    lv_label_set_text_fmt(lbl_wifi_mac, "MAC: %s", w.mac[0] ? w.mac : "—");
+}
+
+static bool overlay_visible(lv_obj_t * ov) { return ov && !lv_obj_has_flag(ov, LV_OBJ_FLAG_HIDDEN); }
+
+static void close_timer_cb(lv_timer_t * t)
+{
+    lv_obj_t * ov = (lv_obj_t *)lv_timer_get_user_data(t);
+    if(ov) lv_obj_add_flag(ov, LV_OBJ_FLAG_HIDDEN);
+    lv_timer_pause(t);
+}
+
+static void overlay_back_cb(lv_event_t * e)
+{
+    lv_obj_t * ov = (lv_obj_t *)lv_event_get_user_data(e);
+    if(!ov) return;
+    lv_obj_add_flag(ov, LV_OBJ_FLAG_HIDDEN);
+    if(ov == battery_overlay && close_battery_timer) lv_timer_pause(close_battery_timer);
+    else if(ov == home_power_overlay && close_home_timer) lv_timer_pause(close_home_timer);
+    else if(ov == inverter_overlay && close_inverter_timer) lv_timer_pause(close_inverter_timer);
+    else if(ov == wifi_overlay && close_wifi_timer) lv_timer_pause(close_wifi_timer);
+}
+
+static void open_overlay(lv_obj_t * ov, lv_timer_t * t)
+{
+    lv_obj_remove_flag(ov, LV_OBJ_FLAG_HIDDEN);
+    if(t) { lv_timer_reset(t); lv_timer_resume(t); }
+}
+
+static void battery_card_cb(lv_event_t * e) { (void)e; ha_refresh_bms(); ui_update_bms(); open_overlay(battery_overlay, close_battery_timer); }
+static void pill_home_cb(lv_event_t * e) { (void)e; ha_refresh_home(); ui_update_home(); open_overlay(home_power_overlay, close_home_timer); }
+static void pill_pv_cb(lv_event_t * e) { (void)e; ha_refresh_inv(); ui_update_inverter(); open_overlay(inverter_overlay, close_inverter_timer); }
+static void pill_batt_cb(lv_event_t * e) { (void)e; ha_refresh_bms(); ui_update_bms(); open_overlay(battery_overlay, close_battery_timer); }
+static void wifi_icon_cb(lv_event_t * e) { (void)e; ui_update_wifi(); open_overlay(wifi_overlay, close_wifi_timer); }
+
+static lv_obj_t * ov_card(lv_obj_t * parent, int x, int y, int w, int h)
+{
+    lv_obj_t * c = lv_obj_create(parent);
+    lv_obj_set_pos(c, x, y);
+    lv_obj_set_size(c, w, h);
+    lv_obj_set_style_radius(c, 20, 0);
+    lv_obj_set_style_bg_color(c, lv_color_hex(COL_PILL_BG_D), 0);
+    lv_obj_set_style_bg_opa(c, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(c, 1, 0);
+    lv_obj_set_style_border_color(c, lv_color_hex(COL_PILL_BRD_D), 0);
+    lv_obj_set_style_pad_all(c, 0, 0);
+    lv_obj_remove_flag(c, LV_OBJ_FLAG_SCROLLABLE);
+    return c;
+}
+
+static lv_obj_t * mk_arc(lv_obj_t * parent, int x, int y, int size, uint32_t color)
+{
+    lv_obj_t * arc = lv_arc_create(parent);
+    lv_obj_set_pos(arc, x, y);
+    lv_obj_set_size(arc, size, size);
+    lv_arc_set_bg_angles(arc, 135, 45);
+    lv_arc_set_angles(arc, 135, 45);
+    lv_arc_set_range(arc, 0, 100);
+    lv_arc_set_value(arc, 0);
+    lv_obj_set_style_arc_width(arc, 6, LV_PART_MAIN);
+    lv_obj_set_style_arc_width(arc, 6, LV_PART_INDICATOR);
+    lv_obj_set_style_arc_color(arc, lv_color_hex(color), LV_PART_INDICATOR);
+    lv_obj_set_style_bg_opa(arc, LV_OPA_TRANSP, LV_PART_KNOB);
+    lv_obj_remove_flag(arc, LV_OBJ_FLAG_CLICKABLE);
+    return arc;
+}
+
+static lv_obj_t * make_overlay(lv_obj_t * scr, const char * title, lv_obj_t ** back_lbl_out, lv_obj_t ** title_lbl_out)
+{
+    lv_obj_t * ov = lv_obj_create(scr);
+    lv_obj_set_pos(ov, 0, 0);
+    lv_obj_set_size(ov, 480, 854);
+    lv_obj_set_style_bg_color(ov, lv_color_hex(COL_BLACK), 0);
+    lv_obj_set_style_bg_opa(ov, LV_OPA_90, 0);
+    lv_obj_set_style_border_width(ov, 0, 0);
+    lv_obj_set_style_pad_all(ov, 0, 0);
+    lv_obj_remove_flag(ov, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(ov, LV_OBJ_FLAG_HIDDEN);
+
+    lv_obj_t * back = lv_obj_create(ov);
+    lv_obj_set_pos(back, 8, 16);
+    lv_obj_set_size(back, 460, 72);
+    lv_obj_set_style_bg_opa(back, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(back, 0, 0);
+    lv_obj_set_style_shadow_width(back, 0, 0);
+    lv_obj_set_style_pad_all(back, 0, 0);
+    lv_obj_remove_flag(back, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(back, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(back, overlay_back_cb, LV_EVENT_CLICKED, ov);
+
+    *back_lbl_out = mk_label(back, f_icons, COL_WHITE, "\uE5CB");
+    lv_obj_align(*back_lbl_out, LV_ALIGN_LEFT_MID, 20, 0);
+
+    *title_lbl_out = mk_label(back, f_title, COL_WHITE, title);
+    lv_obj_align(*title_lbl_out, LV_ALIGN_LEFT_MID, 76, 0);
+
+    return ov;
+}
+
+/* ---------- BMS values ---------- */
+static void ui_update_bms(void)
+{
+    if(isnan(st.bms_rem_cap)) lv_label_set_text(lbl_bms_rem, "--");
+    else lv_label_set_text_fmt(lbl_bms_rem, "%.1f", st.bms_rem_cap);
+
+    if(!isnan(st.bms_rem_cap) && !isnan(st.bms_full_cap) && st.bms_full_cap > 0) {
+        lv_arc_set_range(arc_bms_rem, 0, (int32_t)st.bms_full_cap);
+        lv_arc_set_value(arc_bms_rem, (int32_t)st.bms_rem_cap);
+        float pct = st.bms_rem_cap / st.bms_full_cap * 100.0f;
+        uint32_t c = (pct <= 33.0f) ? COL_RED : ((pct <= 66.0f) ? COL_YELLOW : COL_GREEN);
+        lv_obj_set_style_arc_color(arc_bms_rem, lv_color_hex(c), LV_PART_INDICATOR);
+    }
+
+    if(isnan(st.batt_voltage)) lv_label_set_text(lbl_bms_volts, "Напруга: -- В");
+    else lv_label_set_text_fmt(lbl_bms_volts, "Напруга: %.1f В", st.batt_voltage);
+
+    if(isnan(st.bms_cycles)) lv_label_set_text(lbl_bms_cycles, "Цикли: --");
+    else lv_label_set_text_fmt(lbl_bms_cycles, "Цикли: %.0f", st.bms_cycles);
+
+    if(isnan(st.bms_max_cell)) lv_label_set_text(lbl_bms_max_cell, "Макс: -- В");
+    else lv_label_set_text_fmt(lbl_bms_max_cell, "Макс: %.3f В", st.bms_max_cell);
+
+    if(isnan(st.bms_min_cell)) lv_label_set_text(lbl_bms_min_cell, "Мін: -- В");
+    else lv_label_set_text_fmt(lbl_bms_min_cell, "Мін: %.3f В", st.bms_min_cell);
+
+    if(isnan(st.bms_avg_cell)) lv_label_set_text(lbl_bms_avg_cell, "Серед.: -- В");
+    else lv_label_set_text_fmt(lbl_bms_avg_cell, "Серед.: %.3f В", st.bms_avg_cell);
+
+    if(isnan(st.bms_delta)) lv_label_set_text(lbl_bms_delta, "Дельта: -- В");
+    else lv_label_set_text_fmt(lbl_bms_delta, "Дельта: %.3f В", st.bms_delta);
+
+    if(st.bms_protections[0]) lv_label_set_text_fmt(lbl_bms_prot, "BMS: %s", st.bms_protections);
+    else lv_label_set_text(lbl_bms_prot, "BMS: --");
+
+    if(st.bms_balancers[0] && strcmp(st.bms_balancers, "unknown") != 0 && strcmp(st.bms_balancers, "None") != 0)
+        lv_label_set_text_fmt(lbl_bms_bal, "Балансування: %s", st.bms_balancers);
+    else lv_label_set_text(lbl_bms_bal, "Балансування: -");
+}
+
+/* ---------- home power values ---------- */
+static void ui_update_home(void)
+{
+    if(isnan(st.gr2pw_power)) {
+        lv_obj_add_flag(arc_gr2pw, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(lbl_gr2pw_icon, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(lbl_gr2pw_val, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_remove_flag(lbl_gr2pw_unavail, LV_OBJ_FLAG_HIDDEN);
+    } else {
+        lv_obj_remove_flag(arc_gr2pw, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_remove_flag(lbl_gr2pw_icon, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_remove_flag(lbl_gr2pw_val, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(lbl_gr2pw_unavail, LV_OBJ_FLAG_HIDDEN);
+        float v = st.gr2pw_power;
+        int pct = (int)(v / 9000.0f * 100.0f);
+        lv_arc_set_value(arc_gr2pw, pct > 100 ? 100 : (pct < 0 ? 0 : pct));
+        uint32_t color = (v < 2000.0f) ? COL_GREEN : ((v < 5000.0f) ? COL_YELLOW : COL_RED);
+        lv_obj_set_style_arc_color(arc_gr2pw, lv_color_hex(color), LV_PART_INDICATOR);
+        lv_obj_set_style_text_color(lbl_gr2pw_icon, lv_color_hex(color), 0);
+        lv_obj_set_style_text_color(lbl_gr2pw_val, lv_color_hex(color), 0);
+        if(v >= 1000.0f) lv_label_set_text_fmt(lbl_gr2pw_val, "%.1f кВт", v / 1000.0f);
+        else lv_label_set_text_fmt(lbl_gr2pw_val, "%.0f Вт", v);
+    }
+
+    if(isnan(st.inv220_power)) {
+        lv_obj_add_flag(arc_inv220, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(lbl_inv220_icon, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(lbl_inv220_val, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_remove_flag(lbl_inv220_unavail, LV_OBJ_FLAG_HIDDEN);
+    } else {
+        lv_obj_remove_flag(arc_inv220, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_remove_flag(lbl_inv220_icon, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_remove_flag(lbl_inv220_val, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(lbl_inv220_unavail, LV_OBJ_FLAG_HIDDEN);
+        float v = st.inv220_power;
+        int pct = (int)(v / 9000.0f * 100.0f);
+        lv_arc_set_value(arc_inv220, pct > 100 ? 100 : (pct < 0 ? 0 : pct));
+        uint32_t color = (v < 2000.0f) ? COL_GREEN : ((v < 5000.0f) ? COL_YELLOW : COL_RED);
+        lv_obj_set_style_arc_color(arc_inv220, lv_color_hex(color), LV_PART_INDICATOR);
+        lv_obj_set_style_text_color(lbl_inv220_icon, lv_color_hex(color), 0);
+        lv_obj_set_style_text_color(lbl_inv220_val, lv_color_hex(color), 0);
+        if(v >= 1000.0f) lv_label_set_text_fmt(lbl_inv220_val, "%.1f кВт", v / 1000.0f);
+        else lv_label_set_text_fmt(lbl_inv220_val, "%.0f Вт", v);
+    }
+
+    if(isnan(st.gr2pw_volt)) lv_label_set_text(lbl_gr2pw_volt, "-- В");
+    else {
+        lv_label_set_text_fmt(lbl_gr2pw_volt, "%.0f В", st.gr2pw_volt);
+        int pct = (int)(st.gr2pw_volt / 300.0f * 100.0f);
+        lv_arc_set_value(arc_gr2pw_volt, pct > 100 ? 100 : pct);
+    }
+    if(isnan(st.din_volt)) lv_label_set_text(lbl_1din_volt, "-- В");
+    else {
+        lv_label_set_text_fmt(lbl_1din_volt, "%.0f В", st.din_volt);
+        int pct = (int)(st.din_volt / 300.0f * 100.0f);
+        lv_arc_set_value(arc_1din_volt, pct > 100 ? 100 : pct);
+    }
+
+    if(isnan(st.daily_energy)) lv_label_set_text(lbl_daily_en, "Спожито за день: -- кВ.год");
+    else lv_label_set_text_fmt(lbl_daily_en, "Спожито за день: %.1f кВ.год", st.daily_energy);
+    if(isnan(st.monthly_energy)) lv_label_set_text(lbl_monthly_en, "Спожито за місяць: -- кВ.год");
+    else lv_label_set_text_fmt(lbl_monthly_en, "Спожито за місяць: %.1f кВ.год", st.monthly_energy);
+
+    if(isnan(st.forecast_today) || isnan(st.forecast_tomorrow)) lv_label_set_text(lbl_forecast_row1, "Сьогодні: --.-- | Завтра: --.--");
+    else lv_label_set_text_fmt(lbl_forecast_row1, "Сьогодні: %.2f | Завтра: %.2f", st.forecast_today, st.forecast_tomorrow);
+    if(isnan(st.avg_cons)) lv_label_set_text(lbl_forecast_row2, "Сер. споживання: --.--");
+    else lv_label_set_text_fmt(lbl_forecast_row2, "Сер. споживання: %.2f", st.avg_cons);
+    if(isnan(st.avg_gen)) lv_label_set_text(lbl_forecast_row3, "Сер. генерація СЕС: --.--");
+    else lv_label_set_text_fmt(lbl_forecast_row3, "Сер. генерація СЕС: %.2f", st.avg_gen);
+}
+
+/* ---------- inverter values ---------- */
+static void ui_update_inverter(void)
+{
+    if(st.inv_site_mode[0] && strcmp(st.inv_site_mode, "unknown") != 0) lv_label_set_text(lbl_inv_site_mode, st.inv_site_mode);
+    else lv_label_set_text(lbl_inv_site_mode, "--");
+
+    if(st.inv_power_flow[0] && strcmp(st.inv_power_flow, "unknown") != 0) lv_label_set_text(lbl_inv_power_flow, st.inv_power_flow);
+    else lv_label_set_text(lbl_inv_power_flow, "--");
+
+    bool warn = strstr(st.inv_system_status, "Running with Warnings") != NULL;
+    lv_label_set_text(lbl_inv_warning_icon, warn ? "\uE000" : "\uE5CA");
+    lv_obj_set_style_text_color(lbl_inv_warning_icon, lv_color_hex(warn ? COL_RED : COL_GREEN), 0);
+
+    if(st.inv_alarm_context[0] && strcmp(st.inv_alarm_context, "unknown") != 0) lv_label_set_text(lbl_inv_alarm_context, st.inv_alarm_context);
+    else lv_label_set_text(lbl_inv_alarm_context, "Немає проблем");
+    if(st.inv_warning_details[0] && strcmp(st.inv_warning_details, "unknown") != 0) lv_label_set_text(lbl_inv_warning_details, st.inv_warning_details);
+    else lv_label_set_text(lbl_inv_warning_details, "Все працює стабільно");
+
+    if(isnan(st.inv_pv1_power)) lv_label_set_text(lbl_inv_pv1_power, "PV1: -- Вт");
+    else if(fabsf(st.inv_pv1_power) >= 1000.0f) lv_label_set_text_fmt(lbl_inv_pv1_power, "PV1: %.2f кВт", st.inv_pv1_power / 1000.0f);
+    else lv_label_set_text_fmt(lbl_inv_pv1_power, "PV1: %.0f Вт", st.inv_pv1_power);
+
+    if(isnan(st.inv_pv2_power)) lv_label_set_text(lbl_inv_pv2_power, "PV2: -- Вт");
+    else if(fabsf(st.inv_pv2_power) >= 1000.0f) lv_label_set_text_fmt(lbl_inv_pv2_power, "PV2: %.2f кВт", st.inv_pv2_power / 1000.0f);
+    else lv_label_set_text_fmt(lbl_inv_pv2_power, "PV2: %.0f Вт", st.inv_pv2_power);
+
+    if(isnan(st.inv_pv1_voltage)) lv_label_set_text(lbl_inv_pv1_voltage, "-- В");
+    else lv_label_set_text_fmt(lbl_inv_pv1_voltage, "%.1f В", st.inv_pv1_voltage);
+    if(isnan(st.inv_pv2_voltage)) lv_label_set_text(lbl_inv_pv2_voltage, "-- В");
+    else lv_label_set_text_fmt(lbl_inv_pv2_voltage, "%.1f В", st.inv_pv2_voltage);
+
+    if(isnan(st.inv_pv_gen_day)) lv_label_set_text(lbl_inv_pv_gen_day, "-- кВт·год");
+    else lv_label_set_text_fmt(lbl_inv_pv_gen_day, "%.2f кВт·год", st.inv_pv_gen_day);
+    if(isnan(st.inv_pv1_gen_day)) lv_label_set_text(lbl_inv_pv1_gen_day, "-- кВт");
+    else lv_label_set_text_fmt(lbl_inv_pv1_gen_day, "%.1f кВт", st.inv_pv1_gen_day);
+    if(isnan(st.inv_pv2_gen_day)) lv_label_set_text(lbl_inv_pv2_gen_day, "-- кВт");
+    else lv_label_set_text_fmt(lbl_inv_pv2_gen_day, "%.1f кВт", st.inv_pv2_gen_day);
+}
+
+/* ---------- HA overlay fetchers ---------- */
+static void ha_refresh_bms(void)
+{
+    if(!ha_enabled) return;
+    char s[300];
+    if(ha_fetch_key("bms_full_cap", s, sizeof s)) st.bms_full_cap = val_or_nan(s);
+    if(ha_fetch_key("bms_cycles", s, sizeof s)) st.bms_cycles = val_or_nan(s);
+    if(ha_fetch_key("bms_avg_cell", s, sizeof s)) st.bms_avg_cell = val_or_nan(s);
+    if(ha_fetch_key("bms_delta", s, sizeof s)) st.bms_delta = val_or_nan(s);
+    if(ha_fetch_key("bms_max_cell", s, sizeof s)) st.bms_max_cell = val_or_nan(s);
+    if(ha_fetch_key("bms_min_cell", s, sizeof s)) st.bms_min_cell = val_or_nan(s);
+    if(ha_fetch_key("bms_protections", s, sizeof s)) {
+        if(strcmp(s, "unknown") == 0) s[0] = 0;
+        strncpy(st.bms_protections, s, sizeof st.bms_protections - 1);
+    }
+    if(ha_fetch_key("bms_balancers", s, sizeof s)) strncpy(st.bms_balancers, s, sizeof st.bms_balancers - 1);
+}
+
+static void ha_refresh_home(void)
+{
+    if(!ha_enabled) return;
+    char s[300];
+    if(ha_fetch_key("gr2pw_power", s, sizeof s)) st.gr2pw_power = val_or_nan(s);
+    if(ha_fetch_key("inv220_power", s, sizeof s)) st.inv220_power = val_or_nan(s);
+    if(ha_fetch_key("gr2pw_volt", s, sizeof s)) st.gr2pw_volt = val_or_nan(s);
+    if(ha_fetch_key("din_volt", s, sizeof s)) st.din_volt = val_or_nan(s);
+    if(ha_fetch_key("daily_energy", s, sizeof s)) st.daily_energy = val_or_nan(s);
+    if(ha_fetch_key("monthly_energy", s, sizeof s)) st.monthly_energy = val_or_nan(s);
+    if(ha_fetch_key("forecast_today", s, sizeof s)) st.forecast_today = val_or_nan(s);
+    if(ha_fetch_key("forecast_tomorrow", s, sizeof s)) st.forecast_tomorrow = val_or_nan(s);
+    if(ha_fetch_key("avg_cons", s, sizeof s)) st.avg_cons = val_or_nan(s);
+    if(ha_fetch_key("avg_gen", s, sizeof s)) st.avg_gen = val_or_nan(s);
+}
+
+static void ha_refresh_inv(void)
+{
+    if(!ha_enabled) return;
+    char s[300];
+    if(ha_fetch_key("inv_site_mode", s, sizeof s)) strncpy(st.inv_site_mode, s, sizeof st.inv_site_mode - 1);
+    if(ha_fetch_key("inv_power_flow", s, sizeof s)) strncpy(st.inv_power_flow, s, sizeof st.inv_power_flow - 1);
+    if(ha_fetch_key("inv_alarm_context", s, sizeof s)) strncpy(st.inv_alarm_context, s, sizeof st.inv_alarm_context - 1);
+    if(ha_fetch_key("inv_warning_details", s, sizeof s)) strncpy(st.inv_warning_details, s, sizeof st.inv_warning_details - 1);
+    if(ha_fetch_key("inv_pv1_power", s, sizeof s)) st.inv_pv1_power = val_or_nan(s);
+    if(ha_fetch_key("inv_pv2_power", s, sizeof s)) st.inv_pv2_power = val_or_nan(s);
+    if(ha_fetch_key("inv_pv1_voltage", s, sizeof s)) st.inv_pv1_voltage = val_or_nan(s);
+    if(ha_fetch_key("inv_pv2_voltage", s, sizeof s)) st.inv_pv2_voltage = val_or_nan(s);
+    if(ha_fetch_key("inv_pv_gen_day", s, sizeof s)) st.inv_pv_gen_day = val_or_nan(s);
+    if(ha_fetch_key("inv_pv1_gen_day", s, sizeof s)) st.inv_pv1_gen_day = val_or_nan(s);
+    if(ha_fetch_key("inv_pv2_gen_day", s, sizeof s)) st.inv_pv2_gen_day = val_or_nan(s);
+}
+
+/* ---------- build overlays ---------- */
+static void build_overlays(lv_obj_t * scr)
+{
+    /* ===== BMS ===== */
+    battery_overlay = make_overlay(scr, "Статистика BMS", &bms_back_btn_lbl, &lbl_bms_title);
+
+    ov_card_cap = ov_card(battery_overlay, 8, 92, 464, 192);
+    arc_bms_rem = lv_arc_create(ov_card_cap);
+    lv_obj_set_size(arc_bms_rem, 156, 156);
+    lv_obj_align(arc_bms_rem, LV_ALIGN_CENTER, 0, -4);
+    lv_arc_set_bg_angles(arc_bms_rem, 135, 45);
+    lv_arc_set_angles(arc_bms_rem, 135, 45);
+    lv_arc_set_range(arc_bms_rem, 0, 100);
+    lv_arc_set_value(arc_bms_rem, 0);
+    lv_obj_set_style_arc_width(arc_bms_rem, 10, LV_PART_MAIN);
+    lv_obj_set_style_arc_width(arc_bms_rem, 10, LV_PART_INDICATOR);
+    lv_obj_set_style_arc_color(arc_bms_rem, lv_color_hex(COL_GREEN), LV_PART_INDICATOR);
+    lv_obj_set_style_bg_opa(arc_bms_rem, LV_OPA_TRANSP, LV_PART_KNOB);
+    lbl_bms_rem = mk_label(arc_bms_rem, f_value, COL_WHITE, "--");
+    lv_obj_align(lbl_bms_rem, LV_ALIGN_CENTER, 0, -16);
+    lbl_bms_ah_unit = mk_label(arc_bms_rem, f_small, COL_WHITE, "А/г");
+    lv_obj_align(lbl_bms_ah_unit, LV_ALIGN_CENTER, 0, 24);
+
+    ov_card_p1 = ov_card(battery_overlay, 8, 292, 224, 100);
+    lbl_bms_volts = mk_label(ov_card_p1, f_small, COL_WHITE, "Напруга: -- В");
+    lv_obj_set_pos(lbl_bms_volts, 8, 8);
+    lbl_bms_cycles = mk_label(ov_card_p1, f_small, COL_WHITE, "Цикли: --");
+    lv_obj_set_pos(lbl_bms_cycles, 8, 52);
+
+    ov_card_p2 = ov_card(battery_overlay, 248, 292, 224, 100);
+    lbl_bms_max_cell = mk_label(ov_card_p2, f_small, COL_WHITE, "Макс: -- В");
+    lv_obj_set_pos(lbl_bms_max_cell, 8, 8);
+    lbl_bms_min_cell = mk_label(ov_card_p2, f_small, COL_WHITE, "Мін: -- В");
+    lv_obj_set_pos(lbl_bms_min_cell, 8, 52);
+
+    ov_card_p3 = ov_card(battery_overlay, 8, 400, 464, 100);
+    lbl_bms_avg_cell = mk_label(ov_card_p3, f_small, COL_WHITE, "Серед.: -- В");
+    lv_obj_set_pos(lbl_bms_avg_cell, 8, 24);
+    lbl_bms_delta = mk_label(ov_card_p3, f_small, COL_WHITE, "Дельта: -- В");
+    lv_obj_set_pos(lbl_bms_delta, 232, 24);
+
+    ov_card_status = ov_card(battery_overlay, 8, 508, 464, 100);
+    lbl_bms_prot = mk_label(ov_card_status, f_small, COL_WHITE, "BMS: --");
+    lv_obj_set_pos(lbl_bms_prot, 8, 8);
+    lv_obj_set_width(lbl_bms_prot, 448);
+    lbl_bms_bal = mk_label(ov_card_status, f_small, COL_WHITE, "Балансування: -");
+    lv_obj_set_pos(lbl_bms_bal, 8, 52);
+    lv_obj_set_width(lbl_bms_bal, 448);
+
+    /* ===== HOME POWER ===== */
+    home_power_overlay = make_overlay(scr, "Електрика", &home_back_btn_lbl, &lbl_home_title);
+
+    ov_card_h_p1 = ov_card(home_power_overlay, 8, 88, 464, 116);
+    lv_obj_t * l1 = mk_label(ov_card_h_p1, f_small, COL_WHITE, "Загальний вхід");
+    lv_obj_set_pos(l1, 8, 4);
+    arc_gr2pw = mk_arc(ov_card_h_p1, 8, 36, 72, COL_GREEN);
+    lbl_gr2pw_icon = mk_label(ov_card_h_p1, f_icons_large, COL_WHITE, "\uE63C");
+    lv_obj_align_to(lbl_gr2pw_icon, arc_gr2pw, LV_ALIGN_CENTER, 0, 0);
+    lbl_gr2pw_val = mk_label(ov_card_h_p1, f_value, COL_WHITE, "-- Вт");
+    lv_obj_set_pos(lbl_gr2pw_val, 92, 44);
+    lbl_gr2pw_unavail = mk_label(ov_card_h_p1, f_icons_huge, COL_WHITE, "\uE646");
+    lv_obj_set_pos(lbl_gr2pw_unavail, 8, 36);
+    lv_obj_set_size(lbl_gr2pw_unavail, 220, 72);
+    lv_obj_set_style_text_align(lbl_gr2pw_unavail, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_add_flag(lbl_gr2pw_unavail, LV_OBJ_FLAG_HIDDEN);
+
+    lv_obj_t * l2 = mk_label(ov_card_h_p1, f_small, COL_WHITE, "Вхід в інвертор");
+    lv_obj_set_pos(l2, 236, 4);
+    arc_inv220 = mk_arc(ov_card_h_p1, 236, 36, 72, COL_GREEN);
+    lbl_inv220_icon = mk_label(ov_card_h_p1, f_icons_large, COL_WHITE, "\uE56D");
+    lv_obj_align_to(lbl_inv220_icon, arc_inv220, LV_ALIGN_CENTER, 0, 0);
+    lbl_inv220_val = mk_label(ov_card_h_p1, f_value, COL_WHITE, "-- Вт");
+    lv_obj_set_pos(lbl_inv220_val, 320, 44);
+    lbl_inv220_unavail = mk_label(ov_card_h_p1, f_icons_huge, COL_WHITE, "\uE646");
+    lv_obj_set_pos(lbl_inv220_unavail, 236, 36);
+    lv_obj_set_size(lbl_inv220_unavail, 220, 72);
+    lv_obj_set_style_text_align(lbl_inv220_unavail, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_add_flag(lbl_inv220_unavail, LV_OBJ_FLAG_HIDDEN);
+
+    ov_card_h_p2 = ov_card(home_power_overlay, 8, 208, 464, 208);
+    lv_obj_t * l3 = mk_label(ov_card_h_p2, f_small, COL_WHITE, "Вхідна напруга");
+    lv_obj_set_pos(l3, 8, 4);
+    arc_gr2pw_volt = mk_arc(ov_card_h_p2, 8, 40, 80, COL_ORANGE);
+    lv_obj_t * i1 = mk_label(arc_gr2pw_volt, f_icons, COL_ORANGE, "\uE88A");
+    lv_obj_align(i1, LV_ALIGN_CENTER, 0, 0);
+    lbl_gr2pw_volt = mk_label(ov_card_h_p2, f_value, COL_WHITE, "-- В");
+    lv_obj_set_pos(lbl_gr2pw_volt, 96, 60);
+    lv_obj_t * l4 = mk_label(ov_card_h_p2, f_small, COL_WHITE, "Напруга в будинку");
+    lv_obj_set_pos(l4, 236, 4);
+    arc_1din_volt = mk_arc(ov_card_h_p2, 236, 40, 80, COL_ORANGE);
+    lv_obj_t * i2 = mk_label(arc_1din_volt, f_icons, COL_ORANGE, "\uE88A");
+    lv_obj_align(i2, LV_ALIGN_CENTER, 0, 0);
+    lbl_1din_volt = mk_label(ov_card_h_p2, f_value, COL_WHITE, "-- В");
+    lv_obj_set_pos(lbl_1din_volt, 324, 60);
+    lbl_daily_en = mk_label(ov_card_h_p2, f_small, COL_WHITE, "Спожито за день: -- кВ.год");
+    lv_obj_set_pos(lbl_daily_en, 16, 128);
+    lbl_monthly_en = mk_label(ov_card_h_p2, f_small, COL_WHITE, "Спожито за місяць: -- кВ.год");
+    lv_obj_set_pos(lbl_monthly_en, 16, 168);
+
+    ov_card_h_p3 = ov_card(home_power_overlay, 8, 420, 464, 208);
+    lbl_forecast_title = mk_label(ov_card_h_p3, f_label, COL_WHITE, "Прогноз споживання (кВ.год)");
+    lv_obj_set_pos(lbl_forecast_title, 0, 8);
+    lv_obj_set_width(lbl_forecast_title, 464);
+    lv_obj_set_style_text_align(lbl_forecast_title, LV_TEXT_ALIGN_CENTER, 0);
+    lbl_forecast_row1 = mk_label(ov_card_h_p3, f_small, COL_WHITE, "Сьогодні: --.-- | Завтра: --.--");
+    lv_obj_set_pos(lbl_forecast_row1, 0, 52);
+    lv_obj_set_width(lbl_forecast_row1, 464);
+    lv_obj_set_style_text_align(lbl_forecast_row1, LV_TEXT_ALIGN_CENTER, 0);
+    lbl_forecast_row2 = mk_label(ov_card_h_p3, f_small, COL_WHITE, "Сер. споживання: --.--");
+    lv_obj_set_pos(lbl_forecast_row2, 0, 96);
+    lv_obj_set_width(lbl_forecast_row2, 464);
+    lv_obj_set_style_text_align(lbl_forecast_row2, LV_TEXT_ALIGN_CENTER, 0);
+    lbl_forecast_row3 = mk_label(ov_card_h_p3, f_small, COL_WHITE, "Сер. генерація СЕС: --.--");
+    lv_obj_set_pos(lbl_forecast_row3, 0, 140);
+    lv_obj_set_width(lbl_forecast_row3, 464);
+    lv_obj_set_style_text_align(lbl_forecast_row3, LV_TEXT_ALIGN_CENTER, 0);
+
+    /* ===== INVERTER ===== */
+    inverter_overlay = make_overlay(scr, "Інвертор", &inverter_back_btn_lbl, &lbl_inverter_title);
+
+    ov_card_inv_status = ov_card(inverter_overlay, 8, 92, 464, 188);
+    lv_obj_t * s1 = mk_label(ov_card_inv_status, f_label, COL_WHITE, "Режим:");
+    lv_obj_set_pos(s1, 8, 4);
+    lbl_inv_site_mode = mk_label(ov_card_inv_status, f_small, COL_WHITE, "--");
+    lv_obj_set_pos(lbl_inv_site_mode, 124, 4);
+    lv_obj_set_width(lbl_inv_site_mode, 320);
+    lv_obj_t * s2 = mk_label(ov_card_inv_status, f_label, COL_WHITE, "Статус:");
+    lv_obj_set_pos(s2, 8, 68);
+    lbl_inv_power_flow = mk_label(ov_card_inv_status, f_small, COL_WHITE, "--");
+    lv_obj_set_pos(lbl_inv_power_flow, 8, 100);
+    lv_obj_set_width(lbl_inv_power_flow, 448);
+
+    ov_card_inv_warn = ov_card(inverter_overlay, 8, 288, 464, 104);
+    lbl_inv_warning_icon = mk_label(ov_card_inv_warn, f_icons_large, COL_GREEN, "\uE5CA");
+    lv_obj_set_pos(lbl_inv_warning_icon, 4, 20);
+    lv_obj_set_width(lbl_inv_warning_icon, 80);
+    lv_obj_set_style_text_align(lbl_inv_warning_icon, LV_TEXT_ALIGN_CENTER, 0);
+    lbl_inv_alarm_context = mk_label(ov_card_inv_warn, f_small, COL_WHITE, "Немає проблем");
+    lv_obj_set_pos(lbl_inv_alarm_context, 88, 8);
+    lv_obj_set_width(lbl_inv_alarm_context, 360);
+    lbl_inv_warning_details = mk_label(ov_card_inv_warn, f_small_mode, COL_WHITE, "Все працює стабільно");
+    lv_obj_set_pos(lbl_inv_warning_details, 88, 48);
+    lv_obj_set_width(lbl_inv_warning_details, 360);
+
+    ov_card_inv_pv = ov_card(inverter_overlay, 8, 400, 464, 108);
+    lbl_inv_pv1_power = mk_label(ov_card_inv_pv, f_small, COL_WHITE, "PV1: -- Вт");
+    lv_obj_set_pos(lbl_inv_pv1_power, 12, 12);
+    lv_obj_set_width(lbl_inv_pv1_power, 220);
+    lbl_inv_pv2_power = mk_label(ov_card_inv_pv, f_small, COL_WHITE, "PV2: -- Вт");
+    lv_obj_set_pos(lbl_inv_pv2_power, 236, 12);
+    lv_obj_set_width(lbl_inv_pv2_power, 220);
+    lbl_inv_pv1_voltage = mk_label(ov_card_inv_pv, f_small, COL_WHITE, "-- В");
+    lv_obj_set_pos(lbl_inv_pv1_voltage, 12, 56);
+    lv_obj_set_width(lbl_inv_pv1_voltage, 220);
+    lbl_inv_pv2_voltage = mk_label(ov_card_inv_pv, f_small, COL_WHITE, "-- В");
+    lv_obj_set_pos(lbl_inv_pv2_voltage, 236, 56);
+    lv_obj_set_width(lbl_inv_pv2_voltage, 220);
+
+    ov_card_inv_gen = ov_card(inverter_overlay, 8, 516, 464, 108);
+    lv_obj_t * g1 = mk_label(ov_card_inv_gen, f_small, COL_WHITE, "Всього за день:");
+    lv_obj_set_pos(g1, 12, 12);
+    lbl_inv_pv_gen_day = mk_label(ov_card_inv_gen, f_small, COL_WHITE, "-- кВт·год");
+    lv_obj_set_pos(lbl_inv_pv_gen_day, 240, 12);
+    lv_obj_set_width(lbl_inv_pv_gen_day, 200);
+    lv_obj_t * g2 = mk_label(ov_card_inv_gen, f_small, COL_WHITE, "PV1:");
+    lv_obj_set_pos(g2, 12, 56);
+    lbl_inv_pv1_gen_day = mk_label(ov_card_inv_gen, f_small, COL_WHITE, "-- кВт");
+    lv_obj_set_pos(lbl_inv_pv1_gen_day, 80, 56);
+    lv_obj_set_width(lbl_inv_pv1_gen_day, 160);
+    lv_obj_t * g3 = mk_label(ov_card_inv_gen, f_small, COL_WHITE, "PV2:");
+    lv_obj_set_pos(g3, 240, 56);
+    lbl_inv_pv2_gen_day = mk_label(ov_card_inv_gen, f_small, COL_WHITE, "-- кВт");
+    lv_obj_set_pos(lbl_inv_pv2_gen_day, 308, 56);
+    lv_obj_set_width(lbl_inv_pv2_gen_day, 150);
+
+    /* ===== WIFI ===== */
+    wifi_overlay = make_overlay(scr, "Wi-Fi", &wifi_back_btn_lbl, &lbl_wifi_title);
+
+    lv_obj_t * cw1 = ov_card(wifi_overlay, 8, 92, 464, 140);
+    lbl_wifi_ssid = mk_label(cw1, f_value, COL_WHITE, "—");
+    lv_obj_set_pos(lbl_wifi_ssid, 16, 14);
+    lbl_wifi_state = mk_label(cw1, f_small, COL_GRAY_TEXT, "…");
+    lv_obj_set_pos(lbl_wifi_state, 16, 76);
+
+    lv_obj_t * cw2 = ov_card(wifi_overlay, 8, 248, 464, 300);
+    lbl_wifi_ip = mk_label(cw2, f_small, COL_WHITE, "IP: —");
+    lv_obj_set_pos(lbl_wifi_ip, 12, 14);
+    lbl_wifi_gw = mk_label(cw2, f_small, COL_WHITE, "Шлюз: —");
+    lv_obj_set_pos(lbl_wifi_gw, 12, 62);
+    lbl_wifi_sig = mk_label(cw2, f_small, COL_WHITE, "Сигнал: —");
+    lv_obj_set_pos(lbl_wifi_sig, 12, 110);
+    lbl_wifi_link = mk_label(cw2, f_small, COL_WHITE, "З'єднання: —");
+    lv_obj_set_pos(lbl_wifi_link, 12, 158);
+    lbl_wifi_mac = mk_label(cw2, f_small, COL_WHITE, "MAC: —");
+    lv_obj_set_pos(lbl_wifi_mac, 12, 206);
+
+    lv_obj_t * cw3 = ov_card(wifi_overlay, 8, 564, 464, 118);
+    lv_obj_t * wh1 = mk_label(cw3, f_small, COL_GRAY_TEXT, "Змінити мережу / пароль:");
+    lv_obj_set_pos(wh1, 12, 12);
+    lv_obj_t * wh2 = mk_label(cw3, f_small, COL_WHITE, "http://192.168.5.140:8080");
+    lv_obj_set_pos(wh2, 12, 56);
+
+    /* ===== main-screen hooks ===== */    lv_obj_add_event_cb(battery_card, battery_card_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_add_event_cb(pill_home, pill_home_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_add_event_cb(pill_pv, pill_pv_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_add_event_cb(pill_batt, pill_batt_cb, LV_EVENT_CLICKED, NULL);
+
+    close_battery_timer = lv_timer_create(close_timer_cb, 30000, battery_overlay);
+    lv_timer_pause(close_battery_timer);
+    close_home_timer = lv_timer_create(close_timer_cb, 30000, home_power_overlay);
+    lv_timer_pause(close_home_timer);
+    close_inverter_timer = lv_timer_create(close_timer_cb, 30000, inverter_overlay);
+    lv_timer_pause(close_inverter_timer);
+    close_wifi_timer = lv_timer_create(close_timer_cb, 30000, wifi_overlay);
+    lv_timer_pause(close_wifi_timer);
+}
+
+/* ---- build UI ---- */
+static void build_ui(void)
+{
+    lv_obj_t * scr = lv_screen_active();
+    lv_obj_set_style_bg_color(scr, lv_color_hex(COL_BLACK), 0);
+    lv_obj_set_style_bg_opa(scr, LV_OPA_COVER, 0);
+
+    title_label = mk_label(scr, f_title, COL_WHITE, "Сонячна станція");
+    lv_obj_align(title_label, LV_ALIGN_TOP_LEFT, 16, 10);
+
+    lbl_main_warning_icon = mk_label(scr, f_icons, COL_GREEN, "\uE5CA");
+    lv_obj_align(lbl_main_warning_icon, LV_ALIGN_TOP_RIGHT, -70, 8);
+    lbl_wifi_icon = mk_label(scr, f_icons, COL_GRAY_TEXT, "\uE648");
+    lv_obj_align(lbl_wifi_icon, LV_ALIGN_TOP_RIGHT, -112, 8);
+    lv_obj_add_flag(lbl_wifi_icon, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_ext_click_area(lbl_wifi_icon, 14);
+    lv_obj_add_event_cb(lbl_wifi_icon, wifi_icon_cb, LV_EVENT_CLICKED, NULL);
+
+    status_label = mk_label(scr, f_small_mode, COL_GRAY_TEXT, "● режим");
+    lv_obj_align(status_label, LV_ALIGN_TOP_RIGHT, -16, 18);
+
+    /* battery card */
+    battery_card = lv_obj_create(scr);
+    lv_obj_set_pos(battery_card, 16, 60);
+    lv_obj_set_size(battery_card, 448, 224);
+    style_card(battery_card, 20);
+    lv_obj_set_style_bg_opa(battery_card, LV_OPA_50, 0);
+
+    batt_dir_icon = mk_label(battery_card, f_batt_dir, COL_BLACK, "");
+    lv_obj_set_pos(batt_dir_icon, 16, 12);
+
+    pct_label = mk_label(battery_card, f_pct, COL_BLACK, "--%");
+    lv_obj_set_pos(pct_label, 84, 12);
+
+    batt_voltage_lbl = mk_label(battery_card, f_value, COL_GRAY_TEXT, "-- В");
+    lv_obj_align(batt_voltage_lbl, LV_ALIGN_TOP_RIGHT, -24, 24);
+
+    batt_power_lbl = mk_label(battery_card, f_small, COL_GRAY_TEXT, "-- Вт");
+    lv_obj_align(batt_power_lbl, LV_ALIGN_TOP_RIGHT, -24, 64);
+
+    battery_bar = lv_bar_create(battery_card);
+    lv_obj_set_pos(battery_bar, 20, 116);
+    lv_obj_set_size(battery_bar, 408, 40);
+    lv_bar_set_range(battery_bar, 0, 100);
+    lv_bar_set_value(battery_bar, 0, LV_ANIM_OFF);
+    lv_obj_set_style_radius(battery_bar, 8, LV_PART_MAIN);
+    lv_obj_set_style_bg_color(battery_bar, lv_color_hex(COL_WHITE), LV_PART_MAIN);
+    lv_obj_set_style_border_width(battery_bar, 2, LV_PART_MAIN);
+    lv_obj_set_style_border_color(battery_bar, lv_color_hex(COL_BLACK), LV_PART_MAIN);
+    lv_obj_set_style_radius(battery_bar, 6, LV_PART_INDICATOR);
+    lv_obj_set_style_bg_color(battery_bar, lv_color_hex(COL_GREEN), LV_PART_INDICATOR);
+
+    time_info_label = mk_label(battery_card, f_small, COL_GREEN, "Батарея в очікуванні");
+    lv_obj_set_pos(time_info_label, 20, 164);
+    lv_obj_set_width(time_info_label, 408);
+
+    /* pills */
+    struct {
+        int x;
+        const char *icon;
+        uint32_t col;
+        const char *val;
+        lv_obj_t **pill, **arc, **icon_lbl, **value;
+    } P[3] = {
+        { 8,   "\uE88A", COL_GREEN,  "-- Вт",  &pill_home, &home_arc, &home_icon_lbl, &home_value },
+        { 164, "\uEC0F", COL_ORANGE, "-- Вт",  &pill_pv,   &pv_arc,   &pv_icon_lbl,   &pv_value   },
+        { 320, "\uF255", COL_GREEN,  "-- А/г", &pill_batt, &batt_arc, &batt_icon_lbl, &batt_val_card },
+    };
+    for (int i = 0; i < 3; i++) {
+        lv_obj_t *pill = lv_obj_create(scr);
+        lv_obj_set_pos(pill, P[i].x, 288);
+        lv_obj_set_size(pill, 152, 128);
+        style_card(pill, 24);
+        lv_obj_set_style_bg_opa(pill, LV_OPA_50, 0);
+
+        lv_obj_t *arc = lv_arc_create(pill);
+        lv_obj_set_pos(arc, 42, 8);
+        lv_obj_set_size(arc, 68, 68);
+        lv_arc_set_bg_angles(arc, 135, 45);
+        lv_arc_set_angles(arc, 135, 45);
+        lv_arc_set_range(arc, 0, 100);
+        lv_arc_set_value(arc, 0);
+        lv_obj_set_style_arc_width(arc, 6, LV_PART_MAIN);
+        lv_obj_set_style_arc_width(arc, 6, LV_PART_INDICATOR);
+        lv_obj_set_style_arc_color(arc, lv_color_hex(P[i].col), LV_PART_INDICATOR);
+        lv_obj_set_style_bg_opa(arc, LV_OPA_TRANSP, LV_PART_KNOB);
+        lv_obj_remove_flag(arc, LV_OBJ_FLAG_CLICKABLE);
+
+        lv_obj_t *icon = mk_label(pill, f_icons, P[i].col, P[i].icon);
+        lv_obj_align_to(icon, arc, LV_ALIGN_CENTER, 0, 0);
+
+        lv_obj_t *val = mk_label(pill, f_value, COL_BLACK, P[i].val);
+        lv_obj_set_width(val, 152);
+        lv_obj_set_style_text_align(val, LV_TEXT_ALIGN_CENTER, 0);
+        lv_obj_set_pos(val, 0, 76);
+
+        *P[i].pill = pill; *P[i].arc = arc; *P[i].icon_lbl = icon; *P[i].value = val;
+    }
+
+    /* graph */
+    pv_day_lbl = mk_label(scr, f_small, COL_WHITE, "Сьогодні: -- кВт·г");
+    lv_obj_set_pos(pv_day_lbl, 16, 436);
+
+    pv_rem_lbl = mk_label(scr, f_small, COL_WHITE, "Залишок: -- кВт·г");
+    lv_obj_align(pv_rem_lbl, LV_ALIGN_TOP_RIGHT, -16, 474);
+
+    graph_title = mk_label(scr, f_label, COL_WHITE, "Генерація PV");
+    lv_obj_set_pos(graph_title, 16, 470);
+
+    y_scale_max = mk_label(scr, f_small, COL_WHITE, "3.0");
+    lv_obj_set_pos(y_scale_max, 8, 540);
+    lv_obj_set_width(y_scale_max, 56);
+    lv_obj_set_style_text_align(y_scale_max, LV_TEXT_ALIGN_RIGHT, 0);
+
+    y_scale_mid = mk_label(scr, f_small, COL_WHITE, "1.5");
+    lv_obj_set_pos(y_scale_mid, 8, 620);
+    lv_obj_set_width(y_scale_mid, 56);
+    lv_obj_set_style_text_align(y_scale_mid, LV_TEXT_ALIGN_RIGHT, 0);
+
+    y_scale_zero = mk_label(scr, f_small, COL_WHITE, "0.0");
+    lv_obj_set_pos(y_scale_zero, 8, 700);
+    lv_obj_set_width(y_scale_zero, 56);
+    lv_obj_set_style_text_align(y_scale_zero, LV_TEXT_ALIGN_RIGHT, 0);
+
+    pv_canvas = lv_canvas_create(scr);
+    lv_obj_set_pos(pv_canvas, 80, 540);
+    lv_canvas_set_buffer(pv_canvas, canvas_buf, CANVAS_W, CANVAS_H, LV_COLOR_FORMAT_ARGB8888);
+
+    /* theme button */
+    theme_btn = lv_obj_create(scr);
+    lv_obj_set_pos(theme_btn, 392, 780);
+    lv_obj_set_size(theme_btn, 72, 56);
+    lv_obj_set_style_bg_opa(theme_btn, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(theme_btn, 0, 0);
+    lv_obj_set_style_shadow_width(theme_btn, 0, 0);
+    lv_obj_set_style_pad_all(theme_btn, 0, 0);
+    lv_obj_remove_flag(theme_btn, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(theme_btn, LV_OBJ_FLAG_CLICKABLE);
+    theme_btn_lbl = mk_label(theme_btn, f_icons, COL_WHITE, "\uE51C");
+    lv_obj_center(theme_btn_lbl);
+    lv_obj_add_event_cb(theme_btn, theme_btn_cb, LV_EVENT_CLICKED, NULL);
+
+    build_overlays(scr);
+}
+
+/* ================= sensors: light + presence + backlight ================= */
+static int read_int_file(const char * path)
+{
+    FILE * f = fopen(path, "r");
+    if(!f) return -1;
+    int v = -1;
+    if(fscanf(f, "%d", &v) != 1) v = -1;
+    fclose(f);
+    return v;
+}
+
+static void backlight_set(int v)
+{
+    if(v < 0) v = 0;
+    if(v > backlight_max) v = backlight_max;
+    FILE * f = fopen(BL_DIR "brightness", "w");
+    if(!f) return;
+    fprintf(f, "%d\n", v);
+    fclose(f);
+    backlight_now = v;
+}
+
+static int auto_brightness_target(void)
+{
+    int bmin = settings[S_BRIGHT_MIN].val, bmax = settings[S_BRIGHT_MAX].val;
+    if(bmax < bmin) bmax = bmin;
+    if(lux_sm < 0) return backlight_now >= 0 ? backlight_now : bmin;
+    float f = log10f(lux_sm + 1.0f) / 3.0f;   /* 1000 lx -> 1.0 */
+    if(f < 0) f = 0;
+    if(f > 1) f = 1;
+    int v = bmin + (int)((bmax - bmin) * f + 0.5f);
+    if(v < bmin) v = bmin;
+    if(v > bmax) v = bmax;
+    return v;
+}
+
+static void sensor_timer_cb(lv_timer_t * t)
+{
+    (void)t;
+    /* wifi indicator (blue = connected, grey = not) */
+    int wup = wifi_iface_up() ? 1 : 0;
+    if(wup != wifi_up) {
+        wifi_up = wup;
+        lv_label_set_text(lbl_wifi_icon, wup ? "\uE63E" : "\uE648");
+        lv_obj_set_style_text_color(lbl_wifi_icon, lv_color_hex(wup ? COL_BLUE : COL_GRAY_TEXT), 0);
+    }
+    /* light sensor (cg5256): raw * scale = lux */
+    int raw = read_int_file(SENS_LIGHT_RAW);
+    if(raw >= 0) {
+        float lux = (float)raw * lux_scale;
+        if(lux_sm < 0) lux_sm = lux;
+        else lux_sm += (lux - lux_sm) * 0.35f;
+    }
+    /* ToF presence sensor (vi5300): distance in mm */
+    int d = read_int_file(SENS_DIST_RAW);
+    if(d >= 0) dist_mm = d;
+
+    int pres = (dist_mm > 0 && dist_mm < settings[S_PRES_DIST].val) ? 1 : 0;
+    presence_now = pres;
+
+    /* activity: presence, touch, or an open overlay keeps the screen awake */
+    uint32_t now = lv_tick_get();
+    lv_indev_t * ind = lv_indev_get_next(NULL);
+    int touch = (ind && lv_indev_get_state(ind) == LV_INDEV_STATE_PRESSED) ? 1 : 0;
+    if(touch) last_activity = now;
+    if(overlay_visible(battery_overlay) || overlay_visible(home_power_overlay) || overlay_visible(inverter_overlay) || overlay_visible(wifi_overlay)) last_activity = now;
+    if(pres) last_activity = now;
+
+    /* sleep state machine */
+    int want_sleep = screen_sleeping;
+    if(!settings[S_PRES_ON].val) {
+        want_sleep = 0;
+    } else if(!screen_sleeping) {
+        uint32_t tmo_ms = (uint32_t)settings[S_PRES_TIMEOUT].val * 1000u;
+        if(now - last_activity > tmo_ms) want_sleep = 1;
+    } else if(pres || touch) {
+        want_sleep = 0;
+    }
+    if(want_sleep && !screen_sleeping) {
+        pre_sleep_brightness = backlight_now >= 0 ? backlight_now : settings[S_BRIGHT_MAX].val;
+        backlight_set(settings[S_PRES_ACTION].val == 1 ? 0 : settings[S_PRES_DIM].val);
+        screen_sleeping = 1;
+    } else if(!want_sleep && screen_sleeping) {
+        screen_sleeping = 0;
+        backlight_set(settings[S_AUTO_BRIGHT].val ? auto_brightness_target() : pre_sleep_brightness);
+        if(touch && ind) lv_indev_wait_release(ind);   /* swallow the wake tap */
+    }
+
+    /* auto brightness while awake */
+    if(!screen_sleeping && settings[S_AUTO_BRIGHT].val) {
+        int tgt = auto_brightness_target();
+        int diff = tgt - backlight_now;
+        if(diff < 0) diff = -diff;
+        if(backlight_now < 0 || diff >= 6) backlight_set(tgt);
+    }
+
+    theme_check_time();
+}
+
+int main(int argc, char ** argv)
+{
+    lv_init();
+    lv_display_t * disp = lv_linux_fbdev_create();
+    if(!disp) { fprintf(stderr, "display create failed\n"); return 1; }
+    lv_linux_fbdev_set_file(disp, "/dev/fb0");
+    printf("display: %dx%d\n", (int)lv_display_get_horizontal_resolution(disp),
+           (int)lv_display_get_vertical_resolution(disp));
+    fflush(stdout);
+
+    lv_indev_t * indev = lv_evdev_create(LV_INDEV_TYPE_POINTER, "/dev/input/event0");
+    if(!indev) fprintf(stderr, "evdev create failed\n");
+
+    f_small      = load_font("Inter-Medium.ttf", 24, 128);
+    f_small_mode = load_font("Inter-Medium.ttf", 20, 64);
+    f_label      = load_font("Inter-SemiBold.ttf", 26, 96);
+    f_value      = load_font("Inter-SemiBold.ttf", 32, 96);
+    f_pct        = load_font("Inter-SemiBold.ttf", 76, 24);
+    f_title      = load_font("Inter-SemiBold.ttf", 32, 96);
+    f_icons      = load_font("MaterialSymbolsOutlined.ttf", 36, 32);
+    f_batt_dir   = load_font("MaterialSymbolsOutlined.ttf", 76, 8);
+    f_icons_large = load_font("MaterialSymbolsOutlined.ttf", 48, 24);
+    f_icons_huge  = load_font("MaterialSymbolsOutlined.ttf", 80, 8);
+    if(!f_small || !f_title || !f_icons || !f_value) { fprintf(stderr, "fonts failed\n"); return 1; }
+    if(!f_small_mode) f_small_mode = f_small;
+    if(!f_label) f_label = f_title;
+    if(!f_pct) f_pct = f_value;
+    if(!f_batt_dir) f_batt_dir = f_icons;
+    if(!f_icons_large) f_icons_large = f_icons;
+    if(!f_icons_huge) f_icons_huge = f_icons_large;
+
+    ha_load_config();
+    ents_load();
+    settings_load();
+    {
+        int m = read_int_file(BL_DIR "max_brightness");
+        if(m > 0) backlight_max = m;
+        int b = read_int_file(BL_DIR "brightness");
+        if(b >= 0) backlight_now = b;
+        pre_sleep_brightness = backlight_now >= 0 ? backlight_now : 200;
+        FILE * sf = fopen(SENS_LIGHT_SCL, "r");
+        if(sf) { float sc = 0.025f; if(fscanf(sf, "%f", &sc) == 1 && sc > 0) lux_scale = sc; fclose(sf); }
+    }
+    if(theme_mode == 1) is_dark = false; else if(theme_mode == 2) is_dark = true;
+    state_reset_nan();
+    build_ui();
+    apply_theme();
+    update_pv_chart();
+    ui_update_values();
+    if(ha_enabled) ha_timer = lv_timer_create(ha_timer_cb, 1000, NULL);
+    last_activity = lv_tick_get();
+    lv_timer_create(sensor_timer_cb, 500, NULL);
+    theme_check_time();
+    { pthread_t wt; if(pthread_create(&wt, NULL, web_thread, NULL) == 0) pthread_detach(wt); }
+
+    /* debug: open an overlay right at start (lvgl_hello bms|home|inv) */
+    if(argc > 1) {
+        if(ha_enabled) ha_refresh();
+        if(strcmp(argv[1], "bms") == 0) { ha_refresh_bms(); ui_update_bms(); open_overlay(battery_overlay, close_battery_timer); }
+        else if(strcmp(argv[1], "home") == 0) { ha_refresh_home(); ui_update_home(); open_overlay(home_power_overlay, close_home_timer); }
+        else if(strcmp(argv[1], "inv") == 0) { ha_refresh_inv(); ui_update_inverter(); open_overlay(inverter_overlay, close_inverter_timer); }
+        else if(strcmp(argv[1], "wifi") == 0) { ui_update_wifi(); open_overlay(wifi_overlay, close_wifi_timer); }
+        else if(strcmp(argv[1], "anim") == 0) { if(ha_timer) lv_timer_pause(ha_timer); lv_label_set_text(batt_dir_icon, "\uE5D8"); lv_obj_set_style_text_color(batt_dir_icon, lv_color_hex(COL_GREEN), 0); charge_anim_set(true); }
+    }
+
+    while(1) {
+        uint32_t d = lv_timer_handler();
+        if(d < 2) d = 2;
+        if(d > 20) d = 20;
+        usleep(d * 1000);
+    }
+    return 0;
+}

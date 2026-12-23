@@ -1,0 +1,26 @@
+#!/bin/sh
+#
+# Start tuya app....
+#
+
+start() {
+	echo "Starting tuya app..."
+	umask 077
+	start-stop-daemon -S -q -b -x /tuya/app/startup.sh
+	[ $? = 0 ] && echo "OK" || echo "FAIL"
+}
+
+case "$1" in
+  start)
+	start
+	;;
+  stop)
+	;;
+  restart|reload)
+	;;
+  *)
+	echo "Usage: $0 {start|stop|restart}"
+	exit 1
+esac
+
+exit $?

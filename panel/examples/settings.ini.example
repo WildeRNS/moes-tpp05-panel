@@ -1,0 +1,10 @@
+auto_brightness=1
+bright_min=30
+bright_max=255
+presence_on=1
+presence_action=0
+presence_dim=15
+presence_timeout=60
+presence_dist=1500
+lux_theme=1
+lux_theme_thresh=5

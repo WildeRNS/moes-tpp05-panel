@@ -1,0 +1,51 @@
+#!/bin/sh
+#
+# Hermes: start the solar dashboard instead of the Tuya app.
+# (original Tuya version saved in host ~/.hermes/backups/panel-autostart-<ts>/)
+#
+
+LOG=/tuya/data/lvgl_hello.log
+
+start_dashboard() {
+	echo "Starting dashboard..."
+	ifconfig wlan0 up 2>/dev/null
+	if ! pidof wpa_supplicant >/dev/null 2>&1; then
+		/usr/sbin/wpa_supplicant -B -P /tmp/wpa_supplicant-wlan0.pid -i wlan0 -Dnl80211 -c /tuya/data/wpa_0_8.conf
+	fi
+	if ! pidof udhcpc >/dev/null 2>&1; then
+		udhcpc -b -t 8 -i wlan0
+	fi
+	[ -x /tuya/data/bin/btproxy_ctl.sh ] && /tuya/data/bin/btproxy_ctl.sh start >/dev/null 2>&1
+	if ! netstat -lnt 2>/dev/null | grep -q ':6638 '; then [ -x /tuya/data/bin/zigbee_bridge.sh ] && setsid /tuya/data/bin/zigbee_bridge.sh >/dev/null 2>&1 < /dev/null & fi
+	killall lvgl_hello 2>/dev/null
+	sleep 1
+	/tuya/data/bin/lvgl_hello >> "$LOG" 2>&1 < /dev/null &
+	echo "OK"
+}
+
+start() {
+	start_dashboard
+}
+
+case "$1" in
+  start)
+	start
+	;;
+  stop)
+	killall lvgl_hello 2>/dev/null
+	;;
+  restart|reload)
+	killall lvgl_hello 2>/dev/null
+	sleep 1
+	start
+	;;
+  *)
+	echo "Usage: $0 {start|stop|restart}"
+	exit 1
+esac
+
+if [ "$1" = "start" ]; then
+	[ -x /etc/init.d/S60dropbear ] && /etc/init.d/S60dropbear start
+fi
+
+exit $?

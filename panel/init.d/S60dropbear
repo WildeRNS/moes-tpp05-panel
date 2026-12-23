@@ -1,0 +1,26 @@
+#!/bin/sh
+
+DROPBEAR=/tuya/data/bin/dropbear
+PIDFILE=/var/run/dropbear.pid
+LOG=/tuya/data/dropbear_boot.log
+
+case "$1" in
+  start)
+    echo "[$(date)] start" >> "$LOG"
+    mkdir -p /tuya/data/root/.ssh
+    chmod 700 /tuya/data/root/.ssh
+    chmod 600 /tuya/data/root/.ssh/authorized_keys 2>/dev/null
+    [ -x "$DROPBEAR" ] || { echo "no binary" >> "$LOG"; exit 0; }
+    "$DROPBEAR" -E -R -s -p 22 -P "$PIDFILE" >> "$LOG" 2>&1
+    echo "[$(date)] started rc=$?" >> "$LOG"
+    ;;
+  stop)
+    [ -f "$PIDFILE" ] && kill "$(cat "$PIDFILE")" 2>/dev/null
+    ;;
+  restart|reload)
+    "$0" stop
+    sleep 1
+    "$0" start
+    ;;
+esac
+exit 0

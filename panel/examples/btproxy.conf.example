@@ -1,0 +1,7 @@
+enabled=1
+name=tpp05-panel
+area=
+port=6053
+mdns=0
+avoid_wifi=1
+enc_key=
