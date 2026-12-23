@@ -94,6 +94,14 @@ static lv_timer_t *close_wifi_timer;
 static int wifi_up = -1;
 
 static bool is_dark = true;
+static bool time_known = false;          /* system clock set from a real Date header */
+#define THEME_STATE_FILE "/tuya/data/ui/theme_state"
+#define BG_BIN_FILE      "/tuya/data/ui/bg.bin"
+#define UI_W 480
+#define UI_H 854
+static lv_image_dsc_t bg_dsc;
+static uint8_t *bg_buf = NULL;
+static bool bg_loaded = false;
 
 #define CANVAS_W 384
 #define CANVAS_H 220
@@ -148,6 +156,7 @@ static void ui_update_home(void);
 static void ui_update_inverter(void);
 static void build_overlays(lv_obj_t * scr);
 static void theme_check_time(void);
+static void theme_write_state(void);
 static void ents_load(void);
 
 /* ================= HA REST client (minimal HTTP/1.1) ================= */
@@ -464,6 +473,8 @@ static void set_time_from_date_hdr(const char * buf)
         struct timeval tv = { tt, 0 };
         settimeofday(&tv, NULL);
     }
+    time_known = true;
+    theme_check_time();          /* clock is real now: auto theme can decide */
 }
 
 static bool http_get(const char *path, char *out, size_t out_sz)
@@ -1320,6 +1331,31 @@ static lv_font_t * load_font(const char * file, int32_t size, size_t cache)
     return f; /* buf intentionally kept: font references it for process lifetime */
 }
 
+/* optional background: raw RGB565 480x854 produced by tools/make_bg.py */
+static bool bg_load(void)
+{
+    if(bg_loaded) return true;
+    const size_t sz = (size_t)UI_W * UI_H * 2;
+    FILE * fp = fopen(BG_BIN_FILE, "rb");
+    if(!fp) return false;
+    uint8_t * buf = malloc(sz);
+    if(!buf) { fclose(fp); return false; }
+    size_t n = fread(buf, 1, sz, fp);
+    fclose(fp);
+    if(n != sz) { free(buf); fprintf(stderr, "bg.bin: short read %zu/%zu\n", n, sz); return false; }
+    memset(&bg_dsc, 0, sizeof bg_dsc);
+    bg_dsc.header.magic = LV_IMAGE_HEADER_MAGIC;
+    bg_dsc.header.cf = LV_COLOR_FORMAT_RGB565;
+    bg_dsc.header.w = UI_W;
+    bg_dsc.header.h = UI_H;
+    bg_dsc.header.stride = UI_W * 2;
+    bg_dsc.data_size = (uint32_t)sz;
+    bg_dsc.data = buf;
+    bg_buf = buf;
+    bg_loaded = true;
+    return true;
+}
+
 static lv_obj_t * mk_label(lv_obj_t * parent, const lv_font_t * font, uint32_t color, const char * text)
 {
     lv_obj_t * l = lv_label_create(parent);
@@ -1352,6 +1388,10 @@ static void apply_theme(void)
 
     lv_obj_t * scr = lv_screen_active();
     lv_obj_set_style_bg_color(scr, lv_color_hex(dark ? COL_BLACK : COL_GRAY_LIGHT), 0);
+    if(bg_loaded) {             /* bg.bin (RGB565 480x854); light theme only hints at it */
+        lv_obj_set_style_bg_image_src(scr, &bg_dsc, 0);
+        lv_obj_set_style_bg_image_opa(scr, dark ? LV_OPA_COVER : 38, 0);
+    }
     lv_obj_set_style_text_color(title_label, lv_color_hex(text_primary), 0);
     lv_obj_set_style_text_color(graph_title, lv_color_hex(text_primary), 0);
     lv_obj_set_style_text_color(pv_day_lbl, lv_color_hex(text_primary), 0);
@@ -1386,6 +1426,7 @@ static void theme_btn_cb(lv_event_t * e)
     is_dark = !is_dark;
     apply_theme();
     update_pv_chart();
+    if(theme_mode == 0) theme_write_state();
 }
 
 /* ---- pv chart (ported from yaml update_pv_chart) ---- */
@@ -1485,11 +1526,27 @@ static int kyiv_hour(void)
 
 static int last_auto_dark = -1;
 
+static void theme_write_state(void)
+{
+    char cur = 0;
+    FILE * f = fopen(THEME_STATE_FILE, "r");
+    if(f) { int c = fgetc(f); if(c >= 0) cur = (char)c; fclose(f); }
+    char want = is_dark ? '1' : '0';
+    if(cur == want) return;                  /* don't wear out the flash for nothing */
+    f = fopen(THEME_STATE_FILE, "w");
+    if(f) { fputc(want, f); fclose(f); }
+}
+
 static void theme_check_time(void)
 {
     if(theme_mode != 0) return;              /* fixed light/dark in config */
-    int h = kyiv_hour();
-    int want_dark = (h < 7 || h >= 19) ? 1 : 0;
+    int want_dark;
+    if(time_known) {
+        int h = kyiv_hour();
+        want_dark = (h < 7 || h >= 19) ? 1 : 0;
+    } else {
+        want_dark = is_dark ? 1 : 0;         /* clock still 1970: keep the stored theme */
+    }
     if(settings[S_LUX_THEME].val) {
         if(lux_sm >= 0) {
             float th = (float)settings[S_LUX_THRESH].val;
@@ -1502,7 +1559,7 @@ static void theme_check_time(void)
     }
     if(want_dark != last_auto_dark) {
         last_auto_dark = want_dark;
-        if((bool)want_dark != is_dark) { is_dark = (bool)want_dark; apply_theme(); update_pv_chart(); }
+        if((bool)want_dark != is_dark) { is_dark = (bool)want_dark; apply_theme(); update_pv_chart(); theme_write_state(); }
     }
 }
 
@@ -2472,6 +2529,17 @@ int main(int argc, char ** argv)
         FILE * sf = fopen(SENS_LIGHT_SCL, "r");
         if(sf) { float sc = 0.025f; if(fscanf(sf, "%f", &sc) == 1 && sc > 0) lux_scale = sc; fclose(sf); }
     }
+    bg_load();
+    {
+        FILE * tf = fopen(THEME_STATE_FILE, "r");
+        if(tf) {
+            int c = fgetc(tf);
+            if(c == '0') is_dark = false; else if(c == '1') is_dark = true;
+            fclose(tf);
+        } else {
+            is_dark = false;     /* fresh install, no clock yet: don't start with a black frame */
+        }
+    }
     if(theme_mode == 1) is_dark = false; else if(theme_mode == 2) is_dark = true;
     state_reset_nan();
     build_ui();
@@ -2482,6 +2550,7 @@ int main(int argc, char ** argv)
     last_activity = lv_tick_get();
     lv_timer_create(sensor_timer_cb, 500, NULL);
     theme_check_time();
+    theme_write_state();
     { pthread_t wt; if(pthread_create(&wt, NULL, web_thread, NULL) == 0) pthread_detach(wt); }
 
     /* debug: open an overlay right at start (lvgl_hello bms|home|inv) */

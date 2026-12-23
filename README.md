@@ -21,6 +21,11 @@ Home Assistant (REST API), керується з браузера, викори�
   споживання, режим інвертора, статус, попередження. Тема — світла/темна автоматично за
   київським часом (з урахуванням DST) та за освітленістю; ручний перемикач; синхронізація
   часу панелі з HTTP-заголовка `Date:` (у панелі немає RTC).
+  Остання авто-тема пишеться в `/tuya/data/ui/theme_state` і береться при старті; поки
+  годинник не синхронізовано (панель стартує з 1970 роком), часове правило не діє — тож
+  немає чорного кадру при завантаженні вдень і залежності від доступності HA.
+* **Фон** (необов'язково): `/tuya/data/ui/bg.bin` — зображення 480×854 RGB565. У темній темі
+  на весь екран, у світлій — 15% як відтінок; якщо файлу немає, лишається плаский фон.
 * **Оверлеї** (тап по картках): BMS, будинок, інвертор, Wi-Fi. Автозакриття 30 с, кнопка «‹».
   Анімація стрілки заряджання, коли інвертор заряджає.
 * **Веб-панель на `:8080`** (без авторизації — тільки LAN):
@@ -48,7 +53,9 @@ panel/init.d/        S99tuya-app (наш автозапуск), S60dropbear
 panel/scripts/       btproxy_ctl.sh, zigbee_bridge.sh  → класти в /tuya/data/bin/
 panel/examples/      config.ini.example, settings.ini.example, btproxy.conf.example
 firmware/            прошивки радіо (робота автора robolegion.com, див. firmware/README.md)
-tools/               poc_8090.py (root через factory-порт), xmodem_flash.py (Gecko Bootloader XMODEM)
+tools/               poc_8090.py (root через factory-порт), xmodem_flash.py (Gecko Bootloader XMODEM),
+                     make_bg.py (PNG → bg.bin 480×854 RGB565)
+assets/              bg-source.png (вихідне зображення), bg-480x854.png, bg.bin
 docs/                скріншоти
 ```
 
@@ -109,6 +116,8 @@ make -j4 CROSS=/шлях/до/aarch64-linux-musl-cross/bin/aarch64-linux-musl-
 | `/tuya/data/ui/config.ini` | HA URL/токен, тема (600) |
 | `/tuya/data/ui/entities.ini` | перевизначення ID сутностей (600, опційно) |
 | `/tuya/data/ui/settings.ini` | пороги датчиків/екрана (600) |
+| `/tuya/data/ui/theme_state` | остання авто-тема (`0`/`1`), пише сама панель |
+| `/tuya/data/ui/bg.bin` | фон 480×854 RGB565 (необов'язково) |
 | `/tuya/data/ui/btproxy.conf` | налаштування BT-проксі (600) |
 | `/tuya/data/ui/fonts/` | шрифти |
 | `/tuya/data/wpa_0_8.conf` | Wi-Fi (600; `.good`/`.bak` — для відкату) |
@@ -125,6 +134,22 @@ make -j4 CROSS=/шлях/до/aarch64-linux-musl-cross/bin/aarch64-linux-musl-
 
 Індикатор у шапці: `wifi` синім (`#2196F3`), коли підключено (operstate up + IP), `wifi_off` сірим —
 коли ні; тап відкриває оверлей (SSID, IP, шлюз, сигнал/швидкість, MAC). `wpa_cli` без `iw`.
+
+## Фон
+
+`bg.bin` — кадровий буфер 480×854 у RGB565 (little-endian, 819 840 байт). Робиться з будь-якого PNG/JPG:
+
+```sh
+python3 tools/make_bg.py assets/bg-source.png assets/bg.bin --darken 0.82 --png preview.png
+# --darken — множник яскравості (0.82 для темної теми, щоб білий текст читався)
+scp assets/bg.bin root@<ip>:/tuya/data/ui/bg.bin     # 644; застосується після перезапуску lvgl_hello
+```
+
+Точний розмір — **480×854** (пропорція 0.562:1); більше можна, скрипт сам кадрує по центру
+(cover). Наш `assets/bg-source.png` — лише 240×320 (те, що дали), тому він розтягнутий; для
+чіткості дайте оригінал ≥ 960×1708 або 480×854. У темній темі фон малюється з повною
+непрозорістю, у світлій — з `LV_OPA 38` поверх `#FAFAFA`, щоб лишився лише легкий бірюзовий
+відтінок. Без `bg.bin` працює як раніше (плаский фон).
 
 ## Датчики й пороги
 
