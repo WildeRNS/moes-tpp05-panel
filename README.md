@@ -1,11 +1,12 @@
-# MOES TPP05-Z(US) — свій LVGL-дашборд, веб-панель, BT-проксі та Zigbee-координатор
+# MOES TPP05-Z(US) — LVGL-дашборд, голосовий асистент, веб-панель, BT-проксі та Zigbee-координатор
 
 Нативний C-застосунок для настінної панелі **MOES TPP05-Z(US) / CCP-US-AVS**
 (Rockchip RK3308B, Linux 5.10 aarch64, 480×854, 239 МБ RAM, без Android).
 Повністю замінює стоковий Tuya-UI на власний екран на **LVGL 9.2.2** з живими даними з
 Home Assistant (REST API), керується з браузера, використовує вбудовані датчики світла/ToF,
 вбудований Bluetooth як **ESPHome BLE proxy**, а радіо EFR32MG21 перепрошито в
-**Zigbee-координатор (EmberZNet NCP)**.
+**Zigbee-координатор (EmberZNet NCP)**. Також це **локальний голосовий асистент**
+(«Алекса» → Home Assistant Assist → TTS) і **кастомна інтеграція `tpp05_panel` для Home Assistant**.
 
 > Все перевірено на живій панелі, включно з перезавантаженнями. Працює на «своєму» пристрої,
 > нічого не надсилає в хмару Tuya (Tuya-застосунок вимкнений із автозапуску).
@@ -18,6 +19,10 @@ Home Assistant (REST API), керується з браузера, викори�
 |---|---|
 | ![light control](docs/light_control.png) | ![house](docs/house_placeholder.png) |
 
+| Голосовий асистент: слухає | Голосовий асистент: відповідає |
+|---|---|
+| ![assistant listening](docs/assistant_listening.png) | ![assistant answer](docs/assistant_answer.png) |
+
 ## Що вміє
 
 * **Головний екран**: заряд батареї BMS та інвертор, потужність PV/будинку, генерація за день і
@@ -29,7 +34,10 @@ Home Assistant (REST API), керується з браузера, викори�
   годинник не синхронізовано (панель стартує з 1970 роком), часове правило не діє — тож
   немає чорного кадру при завантаженні вдень і залежності від доступності HA.
   У шапці замість заголовка — **годинник з датою** (Київ, `16:23 • ср, 23`: `HH:MM • <день>, <число>`;
-  до синхронізації `--:--`), білий в обох темах; праворуч у шапці — лише Wi-Fi-іконка. Режим
+  до синхронізації `--:--`), білий в обох темах; праворуч у шапці — індикатор мікрофона
+  (синій `mic` — асистент і мікрофон увімкнені, сірий `mic` — вимкнений асистент, червоний
+  перекреслений `mic_off` — вимкнений мікрофон) і Wi-Fi-іконка; на скрінсейвері — така сама
+  іконка мікрофона зверху праворуч. Режим
   інвертора (SBU/SUB, зелений/синій) — у середній картці PV дрібним шрифтом 16 px по
   центру під значенням генерації; іконка попередження інвертора — у її нижньому правому куті
   (червона, коли `Running with Warnings`, інакше зелена галочка).
@@ -61,6 +69,25 @@ Home Assistant (REST API), керується з браузера, викори�
   Поки скрінсейвер увімкнено, сон завжди приглушує підсвітку до
   `presence_dim`, а не вимикає її повністю — інакше заставки не було б видно. Пробудження
   (присутність/дотик) повертає дашборд із плавним розворотом яскравості.
+* **Голосовий асистент** (локальний wake word → Home Assistant Assist → TTS):
+  * wake word **«Алекса»** розпізнається локально на панелі (ESPHome micro-wake-word `alexa` v2 +
+    TensorFlow Lite Micro, microfrontend + KISS FFT; `panel-ui/wake/`), без хмарного сервісу;
+    після детекції — короткий чімбл і пробудження екрана. Є резервний TCP-режим (`wake_host`/`wake_port`,
+    типово `192.168.10.51:10710`; `wakeword_service/` — експериментальний openWakeWord-сервіс);
+  * далі `arecord` (16 кГц моно, `test_mic1` = ch0) → HA WebSocket `/api/websocket` →
+    `assist_pipeline/run` (STT → conversation → TTS) → завантаження TTS-файлу й відтворення
+    (`gst-play-1.0`/`aplay`);
+  * повноекранний оверлей на LVGL top layer: «Слухаю… / Говори…», «Відповідаю…», «Не почув…»,
+    пульсуючі кільця й хвиля; автозакриття; стани IDLE/LISTENING/THINKING/SPEAKING/ERROR;
+  * керування: `assistant_on` (світч асистента), `mic_on` (світч мікрофона), розклад
+    `assist_start`–`assist_end` (типово 08:00–21:00 за Києвом); асистент слухає лише коли обидва
+    світчі увімкнені й час у вікні; `GET /state.assistant_listen`;
+  * **фізичний mute**: верхня кнопка біля датчиків перемикає апаратне глушіння мікрофона
+    (GPIO17 active-low, червоний LED) — якщо LED світиться, асистент чує лише шум;
+  * іконка в шапці/скрінсейвері: синя `mic` — асистент і мікрофон увімкнені, сіра — вимкнений
+    асистент, червона перекреслена `mic_off` — вимкнений мікрофон;
+  * лог: `wake: detect avg=… peak=…` (поріг 0.65), `assistant: wake word detected`, `heard: …`,
+    `answer: …`.
 * **Плавна яскравість**: усі зміни підсвітки (пробудження за presence/дотиком, автояскравість
   за lux, згасання при засинанні) проходять через 25-мс рампу: ~16% залишкової різниці за тік,
   повний перепад ~0.6–0.9 с — без стрибків; у спокої sysfs не смикається.
@@ -77,7 +104,12 @@ Home Assistant (REST API), керується з браузера, викори�
   * **Wi-Fi**: статус, скан мереж, підключення до нової мережі (див. «Захист Wi-Fi»);
   * **Bluetooth-проксі**: увімк./вимк., назва/зона/порт/ключ шифрування/mDNS/`avoid_wifi` → перезапуск;
   * **Zigbee**: статус моста, підказки, перезапуск моста;
-  * `GET /state` — JSON із показників датчиків/екрана (для сенсорів HA через REST).
+  * **голосовий асистент**: світчі `assistant_on`/`mic_on` і розклад `assist_start`/`assist_end`
+    (Київ, `HH:MM`) у формі «Голосовий асистент»; поточний стан («слухає» / «вимкнено…») у чипі;
+  * `GET /state` — JSON із показників датчиків/екрана (для сенсорів HA через REST); містить
+    `assistant_listen`;
+  * для HA-інтеграції: `GET /api/settings` (усі налаштування), `POST /api/settings`
+    (form-urlencoded, часткове оновлення) і `POST /control` (`action=wake|theme_toggle|…`).
 * **Датчики панелі**: `cg5256-light` (lux) і `vi5300-tof` (відстань) напряму із sysfs IIO:
   автояскравість, сон за відсутністю людини (з пробудженням дотиком без «кліку»), нічна тема.
 * **Wi-Fi**: `wpa_supplicant`, `udhcpc`; індикатор у шапці (синій — підключено, сірий — ні) і
@@ -90,7 +122,13 @@ Home Assistant (REST API), керується з браузера, викори�
 ## Структура
 
 ```
-panel-ui/            C-застосунок LVGL (main.c ~119 КБ), lv_conf.h, Makefile, fonts/
+panel-ui/            C-застосунок LVGL (main.c ~186 КБ), lv_conf.h, Makefile, fonts/
+panel-ui/assistant.c, assistant.h
+                     голосовий асистент: wake word → HA Assist WebSocket → TTS, оверлей
+panel-ui/wake/       локальний wake word (ESPHome micro-wake-word alexa v2 + TFLM), чімбл
+ha/custom_components/tpp05_panel/
+                     кастомна інтеграція Home Assistant (config flow, сутності, brand/)
+wakeword_service/    експериментальний хост-сервіс openWakeWord ONNX (TCP fallback, 10710)
 panel/init.d/        S99tuya-app (наш автозапуск), S60dropbear
 panel/scripts/       btproxy_ctl.sh, zigbee_bridge.sh  → класти в /tuya/data/bin/
 panel/examples/      config.ini.example, settings.ini.example, btproxy.conf.example
@@ -111,15 +149,23 @@ tar xzf lvgl.tar.gz -C panel-ui/          # → panel-ui/lvgl-9.2.2
 # 2) крос-компілятор (musl, aarch64)
 #    напр. aarch64-linux-musl-cross з https://musl.cc/ (розпакувати, додати bin у PATH або CROSS=...)
 
+# 3) TFLite Micro (для локального wake word) — інструкція в panel-ui/wake/README.md
+#    → tflite-micro/gen/linux_aarch64_release_with_logs_gcc/lib/libtensorflow-microlite.a
+
 cd panel-ui
-make -j4 CROSS=/шлях/до/aarch64-linux-musl-cross/bin/aarch64-linux-musl-
-# → build/lvgl_hello (статичний aarch64, ~1.2 МБ)
+make -j4 \
+  CC=/шлях/до/aarch64-linux-musl-gcc \
+  CXX=/шлях/до/aarch64-linux-musl-g++ \
+  TFLM_DIR=/шлях/до/tflite-micro
+# → build/lvgl_hello (статичний aarch64, ~1.4 МБ)
 ```
 
-`Makefile` параметризовано: `CROSS` (префікс компілятора) і `LVGL_DIR`.
+`Makefile` очікує `panel-ui/lvgl-9.2.2/` і `libtensorflow-microlite.a` (шлях через `TFLM_DIR` /
+`TFLM_LIB`); кроскомпілятор — через `CC`/`CXX`; деталі збірки TFLM — у `panel-ui/wake/README.md`.
 `lv_conf.h`: обов'язково `LV_USE_STDLIB_SPRINTF LV_STDLIB_CLIB` (інакше `%0.1f` не форматиться).
 
-Шрифти з `panel-ui/fonts/` — на панель у `/tuya/data/ui/fonts/`.
+Шрифти з `panel-ui/fonts/` — на панель у `/tuya/data/ui/fonts/` (підмножина Material Symbols
+вже містить `U+E029`/`U+E02B` для іконок мікрофона; див. `panel-ui/fonts/README.md`).
 
 ## Встановлення на панель
 
@@ -135,9 +181,13 @@ make -j4 CROSS=/шлях/до/aarch64-linux-musl-cross/bin/aarch64-linux-musl-
    `root:x:0:0:root:/tuya/data/root:/bin/sh`, `chmod 700/600` на `.ssh`.
 2. **Файли** (можна по scp / `cat >` через ssh):
    * `/tuya/data/bin/lvgl_hello` (chmod 755), `/tuya/data/bin/btproxy_ctl.sh`, `/tuya/data/bin/zigbee_bridge.sh`
-   * `/tuya/data/ui/fonts/*`
+   * `/tuya/data/ui/fonts/*` (підмножина Material Symbols має містити `mic`/`mic_off`)
    * `/tuya/data/ui/config.ini` (chmod 600) — за `panel/examples/config.ini.example`:
-     `ha_url`, `ha_token` (long-lived token HA), `theme_mode=auto|light|dark`
+     `ha_url`, `ha_token` (long-lived token HA), `theme_mode=auto|light|dark`;
+     опційно `wake_host`/`wake_port` (типово `192.168.10.51:10710`) — TCP-fallback wake-сервісу
+   * для голосового асистента: стоковий `/etc/asound.conf` з `pcm.test_mic1` (ch0), `arecord`,
+     `gst-play-1.0`/`aplay`; long-lived token HA потрібен для `assist_pipeline/run`; верхня кнопка
+     біля датчиків — апаратний mic mute (червоний LED = мікрофон заглушено)
    * за бажанням `/tuya/data/ui/settings.ini`, `/tuya/data/ui/btproxy.conf` (chmod 600)
    * якщо потрібен BT-проксі: `/tuya/data/bin/btproxy` (бінарник btproxy v0.11.0 для linux-arm64,
      ~4.4 МБ — з https://github.com/yuzi-co/btproxy/releases, у репо не входить)
@@ -199,15 +249,55 @@ scp assets/bg.bin root@<ip>:/tuya/data/ui/bg.bin     # 644; застосуєть
 `settings.ini` (усі — у веб-панелі):
 `auto_brightness`, `bright_min`, `bright_max` (0–255), `presence_on`, `presence_action` (0=зменшити
 яскравість, 1=вимкнути підсвітку), `presence_dim`, `presence_timeout` (с), `presence_dist` (мм, сирий
-ToF: присутній, якщо `0 < dist < presence_dist`), `lux_theme`, `lux_theme_thresh` (lux).
+ToF: присутній, якщо `0 < dist < presence_dist`), `lux_theme`, `lux_theme_thresh` (lux),
+`assistant_on`, `mic_on` (0/1), `assist_start`, `assist_end` (хвилини від полуночі за Києвом;
+у веб-панелі — `HH:MM`, типово 480/1260 = 08:00–21:00).
 Сира освітленість — `in_illuminance_raw × in_illuminance_scale (0.025)` ([sysfs IIO](https://docs.kernel.org/driver-api/iio/)),
 ToF — `in_distance_raw` (scale 1, мм). `bg_opa_dark`, `bg_opa_light` — непрозорість фонового
 зображення у % для темної/світлої теми (0 — фон не видно, 100 — повністю; за замовчуванням 100 / 44).
 `screensaver` — 1/0: показувати скрінсейвер під час сну.
 `weather_on` — 1/0: показувати блок погоди внизу скрінсейвера.
 Пробудження по дотику не «продавлює» кнопку
-(`lv_indev_wait_release`). `GET /state` → `{"lux":…,"distance_mm":…,"presence":0|1,"brightness":…,"sleeping":…,"dark":…,"theme_mode":…,"ha_fail":…}` —
-можна вішати як HA REST-сенсори.
+(`lv_indev_wait_release`). `GET /state` → `{"lux":…,"distance_mm":…,"presence":0|1,"brightness":…,"sleeping":…,"dark":…,"theme_mode":…,"ha_fail":…,"assistant_listen":0|1}` —
+можна вішати як HA REST-сенсори; кастомна інтеграція `tpp05_panel` робить це автоматично (див. нижче).
+
+## Home Assistant інтеграція (`tpp05_panel`)
+
+Кастомна інтеграція для HA лежить у `ha/custom_components/tpp05_panel/` (v0.2.2, домен
+`tpp05_panel`). Опитує панель раз на 3 с (`GET /state` + `GET /api/settings`), а керує через
+`POST /api/settings` (form-urlencoded, часткове оновлення) і `POST /control` (`wake`, `theme_toggle`).
+Створює один пристрій `TPP05 Panel (<host>)` з усіма сутностями; працює по локальній мережі, без хмари.
+
+### Встановлення
+
+```sh
+cp -r ha/custom_components/tpp05_panel /config/custom_components/
+# у цьому хості /config = /mnt/homeassistant
+```
+
+1. Перезапустити Home Assistant.
+2. **Налаштування → Пристрої та служби → Додати інтеграцію → MOES TPP05 Panel** → host і port
+   панелі (типово `192.168.5.140:8080`). Config flow перевіряє `GET /state` (мусить бути `lux`).
+3. Brand-іконка та лого лежать у `ha/custom_components/tpp05_panel/brand/`: `icon.png` 256×256,
+   `icon@2x.png` 512×512, `logo.png` 512×256, `logo@2x.png` 1024×512. Після копіювання/оновлення —
+   перезапуск HA. Зараз іконка й лого **тимчасові**, зроблені з мокапа панелі.
+
+### Сутності
+
+| Платформа | Сутності |
+|---|---|
+| `sensor` | `lux` (Освітленість), `distance_mm` (Відстань), `brightness` (Яскравість екрана) |
+| `binary_sensor` | `presence` (Присутність), `sleeping` (Екран спить), `dark` (Темна тема), `wifi` (Wi-Fi), `ha_fail` (Помилка зв'язку з HA) |
+| `switch` | `auto_brightness`, `presence_on`, `lux_theme`, `screensaver`, `weather_on`, `assistant_on` (Голосовий асистент), `mic_on` (Мікрофон) |
+| `number` | `bright_min`, `bright_max`, `presence_dim`, `presence_timeout`, `presence_dist`, `lux_theme_thresh`, `bg_opa_dark`, `bg_opa_light` |
+| `select` | `theme_mode` (`auto`/`light`/`dark`), `presence_action` (Приглушити / Вимкнути підсвітку) |
+| `text` | `weather_entity` (Погода — сутність HA, напр. `weather.home`) |
+| `time` | `assist_start`, `assist_end` (розклад асистента, Київ) |
+| `button` | `wake` (Пробудити екран), `theme_toggle` (Перемкнути тему) |
+
+Наприклад, `switch.assistant_on` / `switch.mic_on` вмикають голосового асистента й мікрофон,
+`time.assist_start` / `time.assist_end` задають вікно роботи, `button.wake` будить екран, а
+`binary_sensor.ha_fail` сигналізує про втрату зв'язку панелі з HA.
 
 ## Bluetooth-проксі (ESPHome)
 
@@ -264,4 +354,8 @@ bootloader_enable; hard_reset_recovery 0.1 0.3; bootloader_disable`), драйв
   при бажанні автора — приберемо. `firmware/stock/efr32mg21-flash.bin` — його дамп стокового радіо.
 * btproxy — https://github.com/yuzi-co/btproxy; dropbear — https://github.com/sagemathinc/dropbear;
   ідея й дослідження панелі — robolegion.com (серія «MOES Smart Panel»).
+* Голосовий асистент: wake-word модель — ESPHome micro-wake-word-models `v2/alexa.tflite`
+  (Apache-2.0, Kevin Ahrendt), TensorFlow Lite Micro + microfrontend (Apache-2.0), KISS FFT
+  (BSD-3-Clause); див. `panel-ui/wake/README.md`. `wakeword_service/` — адаптація openWakeWord 0.6.0
+  (Apache-2.0, David Scripka) і моделі openWakeWord v0.5.1; див. `wakeword_service/NOTICE_openwakeword.md`.
 * Проєкт не пов'язаний із Tuya, MOES, Silicon Labs. Використовуйте на свій ризик.
