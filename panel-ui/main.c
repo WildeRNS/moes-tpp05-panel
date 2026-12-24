@@ -3,6 +3,7 @@
  */
 #include "lvgl.h"
 #include "assistant.h"
+#include "wake/wake_local.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -118,6 +119,9 @@ static lv_obj_t *house_back_btn_lbl, *lbl_house_title, *house_stub_btn, *house_s
 static lv_timer_t *close_light_timer, *close_house_timer;
 /* light.corridor state (HA) */
 static int lv_light_on = -1, lv_light_bri = -1, lv_light_k = -1, lv_light_kmin = 2000, lv_light_kmax = 6500;
+/* optimistic light state while HA processes our service call */
+static int light_pend_bri = -1, light_pend_k = 0, light_pend_power = -1;
+static uint32_t light_pend_bri_until = 0, light_pend_k_until = 0, light_pend_power_until = 0;
 
 static bool is_dark = true;
 static bool time_known = false;          /* system clock set from a real Date header */
@@ -733,7 +737,8 @@ static bool ha_fetch_key(const char * key, char * out, size_t n)
 #define SETTINGS_FILE "/tuya/data/ui/settings.ini"
 enum { S_AUTO_BRIGHT, S_BRIGHT_MIN, S_BRIGHT_MAX, S_PRES_ON, S_PRES_ACTION, S_PRES_DIM,
        S_PRES_TIMEOUT, S_PRES_DIST, S_LUX_THEME, S_LUX_THRESH, S_BG_OPA_DARK, S_BG_OPA_LIGHT,
-       S_SCREENSAVER, S_WEATHER, S_ASSIST_ON, S_MIC_ON, S_ASSIST_START, S_ASSIST_END, S_COUNT };
+       S_SCREENSAVER, S_WEATHER, S_ASSIST_ON, S_MIC_ON, S_ASSIST_START, S_ASSIST_END,
+       S_WAKE_THRESH, S_MIC_GAIN, S_VOLUME, S_COUNT };
 
 typedef struct { const char * key; const char * label; const char * hint; int def, val, min, max, kind; } setting_t;
 static setting_t settings[S_COUNT] = {
@@ -755,6 +760,9 @@ static setting_t settings[S_COUNT] = {
     {"mic_on",            "Мікрофон", "фізичний запис із мікрофона; без нього асистент не слухає",    1, 1, 0, 1, 0},
     {"assist_start",      "Асистент: початок", "початок вікна роботи (Київ, HH:MM)",                 480, 480, 0, 1439, 3},
     {"assist_end",        "Асистент: кінець", "кінець вікна роботи (Київ, HH:MM)",                  1260, 1260, 0, 1439, 3},
+    {"wake_threshold",    "Поріг wake word, %", "середній скор детектора; вище — менше хибних спрацювань (50–95)", 70, 70, 50, 95, 1},
+    {"mic_gain",          "Чутливість мікрофона, %", "підсилення ADC (0–100); менше — тихіше й менше шуму", 70, 70, 0, 100, 1},
+    {"volume",            "Гучність асистента, %", "TTS і звук активації (0–100)",                   100, 100, 0, 100, 1},
 };
 
 /* kind 3 settings are minutes-since-midnight, shown/edited as HH:MM */
@@ -805,6 +813,23 @@ static void settings_load(void)
         }
     }
     fclose(f);
+}
+
+static void settings_apply_audio(void)
+{
+    int alc = (settings[S_MIC_GAIN].val * 31 + 50) / 100;
+    if(alc < 0) alc = 0;
+    if(alc > 31) alc = 31;
+    char cmd[320];
+    snprintf(cmd, sizeof cmd,
+        "amixer -q sset 'ADC ALC Group 2 Left' %d >/dev/null 2>&1; "
+        "amixer -q sset 'ADC ALC Group 2 Right' %d >/dev/null 2>&1", alc, alc);
+    int rc = system(cmd);
+    wake_local_set_cutoff_pct(settings[S_WAKE_THRESH].val);
+    fprintf(stderr, "settings: wake_threshold=%d%% mic_gain=%d%% (alc=%d) volume=%d%% amixer_rc=%d\n",
+            settings[S_WAKE_THRESH].val, settings[S_MIC_GAIN].val, alc,
+            settings[S_VOLUME].val, rc);
+    fflush(stderr);
 }
 
 /* ---------- sensors / backlight state ---------- */
@@ -1109,6 +1134,23 @@ static bool http_post(const char *path, const char *body, char *out, size_t out_
     return ok;
 }
 
+/* The panel slider shows 1..100% for an on light; HA stores brightness 0..255. */
+static int light_pct_from_state(int on, int bri)
+{
+    if(!on) return 0;
+    int pct = (bri * 100 + 127) / 255;
+    if(pct < 1) pct = 1;
+    if(pct > 100) pct = 100;
+    return pct;
+}
+
+static int light_bri255_from_pct(int pct)
+{
+    if(pct <= 0) return 0;
+    if(pct > 100) pct = 100;
+    return (pct * 255 + 50) / 100;
+}
+
 /* fetch light.corridor state: on/off, brightness (0-255), colour temp (K, with limits) */
 static void ha_refresh_light(void)
 {
@@ -1121,7 +1163,55 @@ static void ha_refresh_light(void)
     if(json_get(body, "color_temp_kelvin", v, sizeof v)) { int x = atoi(v); if(x > 0) k = x; }
     if(json_get(body, "min_color_temp_kelvin", v, sizeof v)) { int x = atoi(v); if(x >= 1000) kmin = x; }
     if(json_get(body, "max_color_temp_kelvin", v, sizeof v)) { int x = atoi(v); if(x >= 1000) kmax = x; }
-    lv_light_on = on; lv_light_bri = bri; lv_light_k = k; lv_light_kmin = kmin; lv_light_kmax = kmax;
+
+    /* While HA is still returning the pre-command state, stay on the value
+       the user just picked; adopt HA's state as soon as it matches (or after timeout). */
+    uint32_t now = lv_tick_get();
+    int hold_on_bri = 0;
+    if(light_pend_bri >= 0) {
+        if((int32_t)(light_pend_bri_until - now) <= 0) {
+            light_pend_bri = -1;
+        } else {
+            int actual = light_pct_from_state(on, bri);
+            if(actual == light_pend_bri) {
+                fprintf(stderr, "light: brightness synced at %d%%\n", actual);
+                light_pend_bri = -1;
+            } else {
+                hold_on_bri = 1;
+                fprintf(stderr, "light: holding brightness %d%% (HA still reports %d%%)\n", light_pend_bri, actual);
+            }
+        }
+    }
+    if(light_pend_power >= 0) {
+        if((int32_t)(light_pend_power_until - now) <= 0) {
+            light_pend_power = -1;
+        } else if(on == light_pend_power) {
+            fprintf(stderr, "light: power synced %s\n", on ? "on" : "off");
+            light_pend_power = -1;
+        } else {
+            hold_on_bri = 1;
+        }
+    }
+    if(!hold_on_bri) { lv_light_on = on; lv_light_bri = bri; }
+
+    int hold_k = 0;
+    if(light_pend_k > 0) {
+        if((int32_t)(light_pend_k_until - now) <= 0) {
+            light_pend_k = 0;
+        } else {
+            int diff = k - light_pend_k;
+            if(diff < 0) diff = -diff;
+            if(diff <= 50) {
+                fprintf(stderr, "light: temp synced at %d K\n", k);
+                light_pend_k = 0;
+            } else {
+                hold_k = 1;
+                fprintf(stderr, "light: holding temp %d K (HA still reports %d K)\n", light_pend_k, k);
+            }
+        }
+    }
+    if(!hold_k) lv_light_k = k;
+    lv_light_kmin = kmin; lv_light_kmax = kmax;
 }
 
 /* fetch the weather entity (web-configurable via entities.ini -> weather_entity) */
@@ -1254,7 +1344,7 @@ fail:
 static void ha_timer_cb(lv_timer_t * t)
 {
     if(ents_dirty) { ents_dirty = 0; ents_load(); weather_tick = 0; }
-    if(settings_dirty) { settings_dirty = 0; apply_theme(); ui_update_weather(); weather_tick = 0; }
+    if(settings_dirty) { settings_dirty = 0; apply_theme(); ui_update_weather(); settings_apply_audio(); weather_tick = 0; }
     theme_check_time();
     ha_refresh();
     if(overlay_visible(light_overlay)) { ha_refresh_light(); ui_update_light(); }
@@ -1491,24 +1581,38 @@ static size_t web_page(char * buf, size_t cap)
         else if(!settings[S_MIC_ON].val) { st_txt = "вимкнено (мікрофон)"; st_cls = "off"; }
         else if(!assistant_schedule_active()) { st_txt = "вимкнено (поза розкладом)"; st_cls = "off"; }
         else { st_txt = "слухає"; st_cls = "on"; }
+        char pid[80], pshow[96];
+        assistant_pipeline_get(pid, sizeof pid);
+        snprintf(pshow, sizeof pshow, "%s", pid[0] ? pid : "за замовчуванням HA");
         o = ap(buf, o, cap,
             "<form method=\"post\" action=\"/settings\">"
             "<section class=\"card\"><h2>Голосовий асистент</h2>"
             "<div class=\"chips\"><span class=\"chip\">Зараз <b class=\"%s\">%s</b></span>"
-            "<span class=\"chip\">Розклад <b>%s–%s</b> · Київ</span></div>"
+            "<span class=\"chip\">Розклад <b>%s–%s</b> · Київ</span>"
+            "<span class=\"chip\">Pipeline <b>%s</b></span></div>"
             "<div class=\"grid\">"
             "<label class=\"check\"><input type=\"checkbox\" name=\"assistant_on\" value=\"1\"%s><span class=\"t\">%s<small>%s</small></span></label>"
             "<label class=\"check\"><input type=\"checkbox\" name=\"mic_on\" value=\"1\"%s><span class=\"t\">%s<small>%s</small></span></label>"
             "<label class=\"field\">%s <span class=\"key\">%s</span><input type=\"time\" name=\"%s\" value=\"%s\"><small>%s</small></label>"
             "<label class=\"field\">%s <span class=\"key\">%s</span><input type=\"time\" name=\"%s\" value=\"%s\"><small>%s</small></label>"
-            "</div></section>"
-            "<section class=\"card\"><h2>Датчики та екран</h2><div class=\"grid\">",
-            st_cls, st_txt, ts, te,
+            "</div></section>",
+            st_cls, st_txt, ts, te, pshow,
             settings[S_ASSIST_ON].val ? " checked" : "", settings[S_ASSIST_ON].label, settings[S_ASSIST_ON].hint,
             settings[S_MIC_ON].val ? " checked" : "", settings[S_MIC_ON].label, settings[S_MIC_ON].hint,
             settings[S_ASSIST_START].label, settings[S_ASSIST_START].key, settings[S_ASSIST_START].key, ts, settings[S_ASSIST_START].hint,
             settings[S_ASSIST_END].label, settings[S_ASSIST_END].key, settings[S_ASSIST_END].key, te, settings[S_ASSIST_END].hint);
     }
+    o = ap(buf, o, cap, "<section class=\"card\"><h2>Чутливість і звук</h2><div class=\"grid\">");
+    for(int i = S_WAKE_THRESH; i < S_COUNT; i++) {
+        setting_t * st = &settings[i];
+        o = ap(buf, o, cap, "<label class=\"field\">%s <span class=\"key\">%s · %d–%d</span>"
+            "<input type=\"number\" name=\"%s\" value=\"%d\" min=\"%d\" max=\"%d\" step=\"1\">"
+            "<small>%s</small></label>",
+            st->label, st->key, st->min, st->max,
+            st->key, st->val, st->min, st->max, st->hint);
+    }
+    o = ap(buf, o, cap, "</div></section>"
+        "<section class=\"card\"><h2>Датчики та екран</h2><div class=\"grid\">");
     for(int i = 0; i < S_ASSIST_ON; i++) {
         setting_t * st = &settings[i];
         if(st->kind == 0) {
@@ -2044,6 +2148,34 @@ static int web_api_settings_json(char * buf, size_t cap)
     return o;
 }
 
+static int web_assist_pipeline_post(const char * body, size_t blen)
+{
+    char * copy = (char *)malloc(blen + 1);
+    if(!copy) return 0;
+    memcpy(copy, body, blen); copy[blen] = 0;
+    int found = 0, ok = 0;
+    char val[128] = "";
+    char * q = copy;
+    while(q && *q) {
+        char * amp = strchr(q, '&');
+        if(amp) *amp = 0;
+        char * eq = strchr(q, '=');
+        if(eq) {
+            *eq = 0;
+            char key[64];
+            url_decode(q, key, sizeof key);
+            if(strcmp(key, "pipeline") == 0) {
+                url_decode(eq + 1, val, sizeof val);
+                found = 1;
+            }
+        }
+        q = amp ? amp + 1 : NULL;
+    }
+    if(found) ok = assistant_set_pipeline(val);
+    free(copy);
+    return ok;
+}
+
 static void * web_thread(void * arg)
 {
     (void)arg;
@@ -2119,9 +2251,18 @@ static void * web_thread(void * arg)
             char js[2048];
             int n = web_api_settings_json(js, sizeof js);
             web_respond(c, 200, "application/json", js, (size_t)n);
-        } else if(strcmp("POST", method) == 0 && strcmp(path, "/api/settings") == 0 && body) {
+        } else if(strcmp(method, "POST") == 0 && strcmp(path, "/api/settings") == 0 && body) {
             int ok = web_save_settings_partial(body, blen);
             const char * js = ok >= 0 ? "{\"ok\":true}\n" : "{\"ok\":false}\n";
+            web_respond(c, 200, "application/json", js, strlen(js));
+        } else if(strcmp(method, "GET") == 0 && strcmp(path, "/api/assist_pipeline") == 0) {
+            char pid[80], js[160];
+            assistant_pipeline_get(pid, sizeof pid);
+            int n = snprintf(js, sizeof js, "{\"pipeline\":\"%s\"}\n", pid);
+            web_respond(c, 200, "application/json", js, (size_t)n);
+        } else if(strcmp(method, "POST") == 0 && strcmp(path, "/api/assist_pipeline") == 0 && body) {
+            int ok = web_assist_pipeline_post(body, blen);
+            const char * js = ok ? "{\"ok\":true}\n" : "{\"ok\":false}\n";
             web_respond(c, 200, "application/json", js, strlen(js));
         } else if(strcmp(method, "POST") == 0 && strcmp(path, "/control") == 0 && body) {
             int ok = web_control(body, blen);
@@ -2461,6 +2602,11 @@ int assistant_listen_allowed(void)
     return assistant_mic_enabled() && assistant_schedule_active();
 }
 
+int assistant_volume_pct(void)
+{
+    return settings[S_VOLUME].val;
+}
+
 static int kyiv_hour(void)
 {
     int hh;
@@ -2757,20 +2903,37 @@ static void ui_update_light(void)
     }
 }
 
-static void light_service(const char * svc, const char * extra_json)
+static bool light_service(const char * svc, const char * extra_json)
 {
-    if(!ha_enabled) { if(lbl_lightov_err) lv_label_set_text(lbl_lightov_err, "HA не налаштована"); return; }
+    if(!ha_enabled) { if(lbl_lightov_err) lv_label_set_text(lbl_lightov_err, "HA не налаштована"); return false; }
     char body[256], path[96];
     if(extra_json && extra_json[0]) snprintf(body, sizeof body, "{\"entity_id\":\"light.corridor\",%s}", extra_json);
     else snprintf(body, sizeof body, "{\"entity_id\":\"light.corridor\"}");
     snprintf(path, sizeof path, "/api/services/light/%s", svc);
     bool ok = http_post(path, body, NULL, 0);
     if(lbl_lightov_err) lv_label_set_text(lbl_lightov_err, ok ? "" : "Не вдалося надіслати команду в HA");
-    ha_refresh_light();
-    ui_update_light();
+    return ok;
 }
 
-static void light_power_cb(lv_event_t * e) { (void)e; light_service("toggle", ""); }
+static void light_power_cb(lv_event_t * e)
+{
+    (void)e;
+    if(lv_light_on < 0) return;
+    int want = lv_light_on ? 0 : 1;
+    /* optimistic: keep the button responsive until the HA state confirms it */
+    lv_light_on = want;
+    if(want && lv_light_bri <= 0) lv_light_bri = 255;
+    light_pend_power = want;
+    light_pend_power_until = lv_tick_get() + 8000u;
+    light_pend_bri = -1;
+    if(lbl_lightov_err) lv_label_set_text(lbl_lightov_err, "");
+    ui_update_light();
+    if(!light_service(want ? "turn_on" : "turn_off", "")) {
+        light_pend_power = -1;
+        ha_refresh_light();
+        ui_update_light();
+    }
+}
 
 static void light_bright_cb(lv_event_t * e)
 {
@@ -2779,8 +2942,29 @@ static void light_bright_cb(lv_event_t * e)
     if(c == LV_EVENT_VALUE_CHANGED) {
         lv_label_set_text_fmt(lbl_lightov_bright, "Яскравість: %d%%", pct);
     } else if(c == LV_EVENT_RELEASED) {
-        if(pct <= 0) light_service("turn_off", "");
-        else { char ex[48]; snprintf(ex, sizeof ex, "\"brightness_pct\":%d", pct); light_service("turn_on", ex); }
+        if(pct < 0) pct = 0;
+        if(pct > 100) pct = 100;
+        /* optimistic local state: HA needs a moment to report the new brightness */
+        lv_light_on = pct > 0 ? 1 : 0;
+        lv_light_bri = light_bri255_from_pct(pct);
+        light_pend_bri = light_pct_from_state(lv_light_on, lv_light_bri);
+        light_pend_bri_until = lv_tick_get() + 8000u;
+        light_pend_power = -1;
+        if(lbl_lightov_err) lv_label_set_text(lbl_lightov_err, "");
+        ui_update_light();
+        fprintf(stderr, "light: set brightness %d%% (holding until HA confirms)\n", pct);
+        bool ok;
+        if(pct <= 0) ok = light_service("turn_off", "");
+        else {
+            char ex[48];
+            snprintf(ex, sizeof ex, "\"brightness_pct\":%d", pct);
+            ok = light_service("turn_on", ex);
+        }
+        if(!ok) {
+            light_pend_bri = -1;
+            ha_refresh_light();
+            ui_update_light();
+        }
     }
 }
 
@@ -2791,8 +2975,19 @@ static void light_temp_cb(lv_event_t * e)
     if(c == LV_EVENT_VALUE_CHANGED) {
         lv_label_set_text_fmt(lbl_lightov_temp, "Тон: %d K", k);
     } else if(c == LV_EVENT_RELEASED) {
-        char ex[48]; snprintf(ex, sizeof ex, "\"color_temp_kelvin\":%d", k);
-        light_service("turn_on", ex);
+        lv_light_k = k;
+        light_pend_k = k;
+        light_pend_k_until = lv_tick_get() + 8000u;
+        if(lbl_lightov_err) lv_label_set_text(lbl_lightov_err, "");
+        ui_update_light();
+        fprintf(stderr, "light: set temp %d K (holding until HA confirms)\n", k);
+        char ex[48];
+        snprintf(ex, sizeof ex, "\"color_temp_kelvin\":%d", k);
+        if(!light_service("turn_on", ex)) {
+            light_pend_k = 0;
+            ha_refresh_light();
+            ui_update_light();
+        }
     }
 }
 
@@ -3847,6 +4042,8 @@ int main(int argc, char ** argv)
     ha_load_config();
     ents_load();
     settings_load();
+    settings_apply_audio();
+    assistant_pipeline_load();
     {
         int m = read_int_file(BL_DIR "max_brightness");
         if(m > 0) backlight_max = m;

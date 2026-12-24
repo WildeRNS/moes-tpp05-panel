@@ -9,6 +9,8 @@
 #include <stdio.h>
 #include <string.h>
 #include <stdint.h>
+#include <stdlib.h>
+#include <atomic>
 
 #include "tensorflow/lite/micro/micro_interpreter.h"
 #include "tensorflow/lite/micro/micro_allocator.h"
@@ -25,8 +27,9 @@ namespace {
 
 constexpr int kFeatureSize = 40;
 constexpr int kSlidingWindow = 5;
-constexpr float kCutoff = 0.65f;      // tuned down from manifest 0.9 for far-field panel mic
+constexpr int kCutoffPctDefault = 65;  /* average score threshold, percent */
 constexpr int kInitialCooldown = 10;   // feature steps (~300 ms) after reset
+std::atomic<int> g_cutoff_pct{kCutoffPctDefault};
 constexpr size_t kTensorArenaSize = 32768;
 constexpr size_t kVarArenaSize = 2048;
 
@@ -139,6 +142,16 @@ int wake_local_init(void)
     return 0;
 }
 
+void wake_local_set_cutoff_pct(int pct)
+{
+    if (pct < 30) pct = 30;
+    if (pct > 95) pct = 95;
+    g_cutoff_pct.store(pct);
+    char msg[64];
+    snprintf(msg, sizeof msg, "cutoff set to %d%%", pct);
+    wlog(msg);
+}
+
 void wake_local_reset(void)
 {
     if (!g_ready) return;
@@ -154,6 +167,7 @@ void wake_local_reset(void)
 int wake_local_process(const int16_t * samples, int nsamples)
 {
     if (!g_ready || !samples || nsamples <= 0) return 0;
+    const float cutoff = g_cutoff_pct.load() / 100.0f;
     int8_t * in = g_interp->input(0)->data.int8;
     int pos = 0;
     while (pos < nsamples) {
@@ -183,17 +197,18 @@ int wake_local_process(const int16_t * samples, int nsamples)
         int p = g_interp->output(0)->data.uint8[0];
         g_ring[g_ring_pos] = p;
         g_ring_pos = (g_ring_pos + 1) % kSlidingWindow;
-        if (p < (int)(kCutoff * 255.0f)) {
+        if (p < (int)(cutoff * 255.0f)) {
             if (g_ignore_windows < 0) g_ignore_windows++;
         }
         if (g_ignore_windows >= 0) {
             int sum = 0;
             for (int i = 0; i < kSlidingWindow; i++) sum += g_ring[i];
-            if (sum > (int)(kCutoff * 255.0f * kSlidingWindow)) {
+            if (sum > (int)(cutoff * 255.0f * kSlidingWindow)) {
                 int mx = 0;
                 for (int i = 0; i < kSlidingWindow; i++) if (g_ring[i] > mx) mx = g_ring[i];
-                char msg[80];
-                snprintf(msg, sizeof msg, "detect avg=%.2f peak=%.2f", sum / (255.0f * kSlidingWindow), mx / 255.0f);
+                char msg[96];
+                snprintf(msg, sizeof msg, "detect avg=%.2f peak=%.2f cut=%d%%",
+                         sum / (255.0f * kSlidingWindow), mx / 255.0f, g_cutoff_pct.load());
                 wlog(msg);
                 memset(g_ring, 0, sizeof g_ring);
                 g_ring_pos = 0;

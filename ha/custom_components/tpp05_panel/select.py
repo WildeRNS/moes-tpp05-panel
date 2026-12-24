@@ -1,8 +1,11 @@
 """Select entities for MOES TPP05 Panel."""
 from __future__ import annotations
 
-from homeassistant.components.select import SelectEntity
+from homeassistant.components.assist_pipeline.select import AssistPipelineSelect
+from homeassistant.components.select import SelectEntity, SelectEntityDescription
+from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import DOMAIN
@@ -20,6 +23,7 @@ async def async_setup_entry(
     async_add_entities([
         Tpp05ThemeSelect(coordinator),
         Tpp05PresenceActionSelect(coordinator),
+        Tpp05PipelineSelect(coordinator),
     ])
 
 
@@ -64,3 +68,37 @@ class Tpp05PresenceActionSelect(Tpp05Entity, SelectEntity):
             if label == option:
                 await self.coordinator.async_set_setting("presence_action", value)
                 return
+
+
+class Tpp05PipelineSelect(AssistPipelineSelect):
+    """Assist pipeline selector for the panel (ESPHome-style 'Assistant' select)."""
+
+    entity_description = SelectEntityDescription(
+        key="pipeline",
+        name="Мовний асистент",
+        entity_category=EntityCategory.CONFIG,
+    )
+    _attr_name = "Мовний асистент"
+    _attr_icon = "mdi:robot"
+    _attr_has_entity_name = True
+
+    def __init__(self, coordinator: Tpp05Coordinator) -> None:
+        self._coordinator = coordinator
+        super().__init__(coordinator.hass, DOMAIN, coordinator.entry.entry_id, index=0)
+        self._attr_device_info = DeviceInfo(
+            identifiers={(DOMAIN, coordinator.entry.entry_id)},
+            name="MOES TPP05 Panel",
+            manufacturer="MOES",
+            model="TPP05 (RK3308, 5\" touch)",
+            configuration_url=coordinator.base_url,
+        )
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        self._coordinator.pipeline_select = self
+        self._coordinator.pipeline_entity_id = self.entity_id
+        await self._coordinator.async_sync_pipeline()
+
+    async def async_select_option(self, option: str) -> None:
+        await super().async_select_option(option)
+        await self._coordinator.async_sync_pipeline()

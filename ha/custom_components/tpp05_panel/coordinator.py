@@ -9,6 +9,7 @@ from typing import Any
 import aiohttp
 
 from homeassistant.config_entries import ConfigEntry
+from homeassistant.components.assist_pipeline import OPTION_PREFERRED, async_get_pipelines
 from homeassistant.const import CONF_HOST, CONF_PORT
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
@@ -32,6 +33,9 @@ class Tpp05Coordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.port: int = int(entry.data.get(CONF_PORT, DEFAULT_PORT))
         self.base_url = f"http://{self.host}:{self.port}"
         self._session = async_get_clientsession(hass)
+        self.pipeline_select = None
+        self.pipeline_entity_id: str | None = None
+        self._pipeline_synced: str | None = None
         super().__init__(
             hass,
             _LOGGER,
@@ -55,7 +59,45 @@ class Tpp05Coordinator(DataUpdateCoordinator[dict[str, Any]]):
             )
         except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as err:
             raise UpdateFailed(f"Panel at {self.base_url} is unreachable: {err}") from err
-        return {"state": state, "settings": settings}
+        data = {"state": state, "settings": settings}
+        await self.async_sync_pipeline()
+        return data
+
+    async def async_sync_pipeline(self) -> None:
+        """Push the chosen Assist pipeline id to the panel (empty = preferred)."""
+        select = self.pipeline_select
+        if select is None:
+            return
+        option = select.current_option
+        if option is None:
+            return
+        desired = ""
+        if option != OPTION_PREFERRED:
+            desired = next(
+                (pipeline.id for pipeline in async_get_pipelines(self.hass)
+                 if pipeline.name == option),
+                "",
+            )
+        if desired == self._pipeline_synced:
+            return
+        try:
+            async with self._session.post(
+                f"{self.base_url}/api/assist_pipeline",
+                data={"pipeline": desired},
+                timeout=REQUEST_TIMEOUT,
+            ) as resp:
+                if resp.status != 200:
+                    _LOGGER.debug("Panel returned HTTP %s for /api/assist_pipeline", resp.status)
+                    return
+                result = await resp.json(content_type=None)
+        except (aiohttp.ClientError, asyncio.TimeoutError) as err:
+            _LOGGER.debug("Cannot sync Assist pipeline to panel: %s", err)
+            return
+        if not isinstance(result, dict) or not result.get("ok"):
+            _LOGGER.debug("Panel rejected Assist pipeline %r: %r", desired, result)
+            return
+        self._pipeline_synced = desired
+        _LOGGER.debug("Panel Assist pipeline set to %s", desired or "preferred")
 
     async def async_post(self, path: str, payload: dict[str, Any]) -> None:
         """POST a form payload and refresh the data."""

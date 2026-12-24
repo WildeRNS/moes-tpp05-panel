@@ -51,6 +51,10 @@ NUMBERS: tuple[Tpp05NumberDescription, ...] = (
                            name="Фон: непрозорість (світла тема)", icon="mdi:opacity",
                            native_min_value=0, native_max_value=100, native_step=1,
                            native_unit_of_measurement="%", mode=NumberMode.BOX),
+    Tpp05NumberDescription(key="volume", setting_key="volume",
+                           name="Гучність асистента", icon="mdi:volume-high",
+                           native_min_value=0, native_max_value=100, native_step=1,
+                           native_unit_of_measurement="%", mode=NumberMode.BOX),
 )
 
 

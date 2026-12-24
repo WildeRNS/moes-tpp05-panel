@@ -1,6 +1,8 @@
 #ifndef PANEL_ASSISTANT_H
 #define PANEL_ASSISTANT_H
 
+#include <stddef.h>
+
 /* Start the voice-assistant thread (wake word -> HA Assist WS -> TTS playback). */
 void assistant_start(const char *ha_host, int ha_port, const char *ha_token,
                      const char *wake_host, int wake_port);
@@ -27,5 +29,14 @@ void assistant_ui_set_answer(const char *text);
 int assistant_mic_enabled(void);
 int assistant_schedule_active(void);
 int assistant_listen_allowed(void);
+
+/* Implemented by main.c: playback volume 0..100 for TTS and wake chime. */
+int assistant_volume_pct(void);
+
+/* Chosen Assist pipeline id (empty = HA preferred pipeline).
+ * Persisted in /tuya/data/ui/assistant_pipeline; set by the HA integration. */
+void assistant_pipeline_load(void);
+int assistant_set_pipeline(const char * id);
+void assistant_pipeline_get(char * out, size_t n);
 
 #endif

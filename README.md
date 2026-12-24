@@ -55,7 +55,9 @@ Home Assistant (REST API), керується з браузера, викори�
 * **Вікно «Світло»** — керування `light.corridor` через HA REST (`light.turn_on/turn_off/toggle`):
   стан (Увімкнено/Вимкнено), кнопка живлення, слайдер яскравості 0–100 % (`brightness_pct`),
   слайдер тону 2000–6493 K (`color_temp_kelvin`, межі з атрибутів сутності). Стан і позиції
-  слайдерів оновлюються з HA при відкритті та кожні 5 с, поки вікно відкрите.
+  слайдерів оновлюються з HA при відкритті та кожні 5 с, поки вікно відкрите. Після дії слайдер
+  утримує вибране значення (optimistic hold до 8 с), поки HA не поверне новий стан — без стрибка
+  назад на старе значення.
 * **Вікно «Дім»** — поки що заглушка: картка та кнопка, яка нічого не робить (під майбутні
   пристрої дому).
 * **Скрінсейвер** (вмикається/вимикається у веб-панелі, `screensaver`, типово увімкнено):
@@ -77,17 +79,24 @@ Home Assistant (REST API), керується з браузера, викори�
   * далі `arecord` (16 кГц моно, `test_mic1` = ch0) → HA WebSocket `/api/websocket` →
     `assist_pipeline/run` (STT → conversation → TTS) → завантаження TTS-файлу й відтворення
     (`gst-play-1.0`/`aplay`);
+  * обраний у HA **pipeline** («Мовний асистент» у пристрої панелі) зберігається в
+    `/tuya/data/ui/assistant_pipeline` і передається в `assist_pipeline/run` (`"pipeline": "<id>"`;
+    порожньо — preferred pipeline HA); інтеграція `tpp05_panel` синхронізує вибір через
+    `POST /api/assist_pipeline` протягом ~3 с після зміни;
   * повноекранний оверлей на LVGL top layer: «Слухаю… / Говори…», «Відповідаю…», «Не почув…»,
     пульсуючі кільця й хвиля; автозакриття; стани IDLE/LISTENING/THINKING/SPEAKING/ERROR;
   * керування: `assistant_on` (світч асистента), `mic_on` (світч мікрофона), розклад
     `assist_start`–`assist_end` (типово 08:00–21:00 за Києвом); асистент слухає лише коли обидва
     світчі увімкнені й час у вікні; `GET /state.assistant_listen`;
+  * чутливість і звук: `wake_threshold` (50–95 %, типово 70 — поріг середнього скору wake-детектора),
+    `mic_gain` (0–100 %, типово 70 — підсилення `ADC ALC Group 2` мікрофона панелі) і `volume`
+    (0–100 %, типово 100 — гучність TTS через `gst-play --volume` і чімбла; 0 — повний мут);
   * **фізичний mute**: верхня кнопка біля датчиків перемикає апаратне глушіння мікрофона
     (GPIO17 active-low, червоний LED) — якщо LED світиться, асистент чує лише шум;
   * іконка в шапці/скрінсейвері: синя `mic` — асистент і мікрофон увімкнені, сіра — вимкнений
     асистент, червона перекреслена `mic_off` — вимкнений мікрофон;
-  * лог: `wake: detect avg=… peak=…` (поріг 0.65), `assistant: wake word detected`, `heard: …`,
-    `answer: …`.
+  * лог: `wake: detect avg=… peak=… cut=…%` (поточний `wake_threshold`),
+    `assistant: wake word detected`, `heard: …`, `answer: …`.
 * **Плавна яскравість**: усі зміни підсвітки (пробудження за presence/дотиком, автояскравість
   за lux, згасання при засинанні) проходять через 25-мс рампу: ~16% залишкової різниці за тік,
   повний перепад ~0.6–0.9 с — без стрибків; у спокої sysfs не смикається.
@@ -105,11 +114,17 @@ Home Assistant (REST API), керується з браузера, викори�
   * **Bluetooth-проксі**: увімк./вимк., назва/зона/порт/ключ шифрування/mDNS/`avoid_wifi` → перезапуск;
   * **Zigbee**: статус моста, підказки, перезапуск моста;
   * **голосовий асистент**: світчі `assistant_on`/`mic_on` і розклад `assist_start`/`assist_end`
-    (Київ, `HH:MM`) у формі «Голосовий асистент»; поточний стан («слухає» / «вимкнено…») у чипі;
+    (Київ, `HH:MM`) у формі «Голосовий асистент»; поточний стан («слухає» / «вимкнено…») і
+    обраний pipeline (id або «за замовчуванням HA») у чипах;
+  * **чутливість і звук**: `wake_threshold` (поріг wake word, 50–95 %), `mic_gain` (підсилення
+    мікрофона, 0–100 %) і `volume` (гучність асистента, 0–100 %) у картці «Чутливість і звук»;
+    застосовується за ~5 с (поріг — одразу в детекторі, підсилення — `amixer`, гучність — при
+    наступному TTS/чімблі);
   * `GET /state` — JSON із показників датчиків/екрана (для сенсорів HA через REST); містить
     `assistant_listen`;
   * для HA-інтеграції: `GET /api/settings` (усі налаштування), `POST /api/settings`
-    (form-urlencoded, часткове оновлення) і `POST /control` (`action=wake|theme_toggle|…`).
+    (form-urlencoded, часткове оновлення), `POST /control` (`action=wake|theme_toggle|…`) і
+    `GET`/`POST /api/assist_pipeline` (`pipeline=<id>` або порожньо — preferred HA).
 * **Датчики панелі**: `cg5256-light` (lux) і `vi5300-tof` (відстань) напряму із sysfs IIO:
   автояскравість, сон за відсутністю людини (з пробудженням дотиком без «кліку»), нічна тема.
 * **Wi-Fi**: `wpa_supplicant`, `udhcpc`; індикатор у шапці (синій — підключено, сірий — ні) і
@@ -251,7 +266,8 @@ scp assets/bg.bin root@<ip>:/tuya/data/ui/bg.bin     # 644; застосуєть
 яскравість, 1=вимкнути підсвітку), `presence_dim`, `presence_timeout` (с), `presence_dist` (мм, сирий
 ToF: присутній, якщо `0 < dist < presence_dist`), `lux_theme`, `lux_theme_thresh` (lux),
 `assistant_on`, `mic_on` (0/1), `assist_start`, `assist_end` (хвилини від полуночі за Києвом;
-у веб-панелі — `HH:MM`, типово 480/1260 = 08:00–21:00).
+у веб-панелі — `HH:MM`, типово 480/1260 = 08:00–21:00), `wake_threshold` (50–95, типово 70),
+`mic_gain` (0–100, типово 70), `volume` (0–100, типово 100).
 Сира освітленість — `in_illuminance_raw × in_illuminance_scale (0.025)` ([sysfs IIO](https://docs.kernel.org/driver-api/iio/)),
 ToF — `in_distance_raw` (scale 1, мм). `bg_opa_dark`, `bg_opa_light` — непрозорість фонового
 зображення у % для темної/світлої теми (0 — фон не видно, 100 — повністю; за замовчуванням 100 / 44).
@@ -263,10 +279,19 @@ ToF — `in_distance_raw` (scale 1, мм). `bg_opa_dark`, `bg_opa_light` — н�
 
 ## Home Assistant інтеграція (`tpp05_panel`)
 
-Кастомна інтеграція для HA лежить у `ha/custom_components/tpp05_panel/` (v0.2.2, домен
+Кастомна інтеграція для HA лежить у `ha/custom_components/tpp05_panel/` (v0.2.5, домен
 `tpp05_panel`). Опитує панель раз на 3 с (`GET /state` + `GET /api/settings`), а керує через
-`POST /api/settings` (form-urlencoded, часткове оновлення) і `POST /control` (`wake`, `theme_toggle`).
-Створює один пристрій `TPP05 Panel (<host>)` з усіма сутностями; працює по локальній мережі, без хмари.
+`POST /api/settings` (form-urlencoded, часткове оновлення), `POST /control` (`wake`, `theme_toggle`)
+і `POST /api/assist_pipeline` (id обраного Assist pipeline). Створює один пристрій
+`TPP05 Panel (<host>)` з усіма сутностями; працює по локальній мережі, без хмари.
+
+Пристрій є **Assist-сателітом** HA: платформа `assist_satellite` додає сутність
+`assist_satellite` (idle/listening/processing/responding — стан веде сама панель, тому в HA вона
+показує `idle`; локальний wake word і потокове аудіо лишаються на панелі), а `select` «Мовний
+асистент» — вибір pipeline (той самий механізм, що `assistant` у ESPHome-сателітів: `preferred`
+або один із pipeline HA). Після вибору інтеграція передає id pipeline на панель; панель
+використовує його в наступному `assist_pipeline/run`. Приміщення (area) задається для пристрою
+панелі в HA — сателіт успадковує area пристрою.
 
 ### Встановлення
 
@@ -289,14 +314,16 @@ cp -r ha/custom_components/tpp05_panel /config/custom_components/
 | `sensor` | `lux` (Освітленість), `distance_mm` (Відстань), `brightness` (Яскравість екрана) |
 | `binary_sensor` | `presence` (Присутність), `sleeping` (Екран спить), `dark` (Темна тема), `wifi` (Wi-Fi), `ha_fail` (Помилка зв'язку з HA) |
 | `switch` | `auto_brightness`, `presence_on`, `lux_theme`, `screensaver`, `weather_on`, `assistant_on` (Голосовий асистент), `mic_on` (Мікрофон) |
-| `number` | `bright_min`, `bright_max`, `presence_dim`, `presence_timeout`, `presence_dist`, `lux_theme_thresh`, `bg_opa_dark`, `bg_opa_light` |
-| `select` | `theme_mode` (`auto`/`light`/`dark`), `presence_action` (Приглушити / Вимкнути підсвітку) |
+| `number` | `bright_min`, `bright_max`, `presence_dim`, `presence_timeout`, `presence_dist`, `lux_theme_thresh`, `bg_opa_dark`, `bg_opa_light`, `volume` (Гучність асистента, 0–100 %) |
+| `select` | `theme_mode` (`auto`/`light`/`dark`), `presence_action` (Приглушити / Вимкнути підсвітку), `pipeline` (Мовний асистент — вибір pipeline HA; `preferred` або назва pipeline) |
+| `assist_satellite` | сателіт Assist на пристрої панелі (видно в Assist-пристроях HA; area успадковує від пристрою) |
 | `text` | `weather_entity` (Погода — сутність HA, напр. `weather.home`) |
 | `time` | `assist_start`, `assist_end` (розклад асистента, Київ) |
 | `button` | `wake` (Пробудити екран), `theme_toggle` (Перемкнути тему) |
 
 Наприклад, `switch.assistant_on` / `switch.mic_on` вмикають голосового асистента й мікрофон,
-`time.assist_start` / `time.assist_end` задають вікно роботи, `button.wake` будить екран, а
+`time.assist_start` / `time.assist_end` задають вікно роботи, `number.volume` — гучність
+асистента, `button.wake` будить екран, а
 `binary_sensor.ha_fail` сигналізує про втрату зв'язку панелі з HA.
 
 ## Bluetooth-проксі (ESPHome)

@@ -17,8 +17,10 @@
 #include <signal.h>
 #include <fcntl.h>
 #include <math.h>
+#include <ctype.h>
 #include <pthread.h>
 #include <sys/types.h>
+#include <sys/stat.h>
 #include <sys/socket.h>
 #include <sys/select.h>
 #include <sys/time.h>
@@ -34,12 +36,15 @@ extern const unsigned int wake_chime_wav_len;
 
 #define A_WAKE_TCP_PORT_DEFAULT 10710
 #define A_WS_TIMEOUT 5
+#define A_PIPELINE_FILE "/tuya/data/ui/assistant_pipeline"
 
 static char g_ha_host[64];
 static int  g_ha_port = 8123;
 static char g_ha_token[512];
 static char g_wake_host[64];
 static int  g_wake_port = A_WAKE_TCP_PORT_DEFAULT;
+static pthread_mutex_t g_pipeline_mu = PTHREAD_MUTEX_INITIALIZER;
+static char g_pipeline_id[64];
 
 static void alog(const char * fmt, ...)
 {
@@ -50,6 +55,74 @@ static void alog(const char * fmt, ...)
     va_end(ap);
     fprintf(stderr, "assistant: %s\n", msg);
     fflush(stderr);
+}
+
+/* ---------------- chosen Assist pipeline (set by HA integration) ---------------- */
+
+static int pipeline_id_valid(const char * id)
+{
+    size_t n = strlen(id);
+    if(n == 0 || n >= sizeof g_pipeline_id) return 0;
+    for(size_t i = 0; i < n; i++) {
+        unsigned char c = (unsigned char)id[i];
+        if(!isalnum(c) && c != '_' && c != '-' && c != '.') return 0;
+    }
+    return 1;
+}
+
+void assistant_pipeline_load(void)
+{
+    FILE * f = fopen(A_PIPELINE_FILE, "r");
+    if(!f) { alog("pipeline: preferred (no selection file)"); return; }
+    char line[128] = {0};
+    if(!fgets(line, sizeof line, f)) line[0] = 0;
+    fclose(f);
+    size_t n = strlen(line);
+    while(n && (line[n - 1] == '\n' || line[n - 1] == '\r' || line[n - 1] == ' ' || line[n - 1] == '\t')) line[--n] = 0;
+    char * p = line;
+    while(*p == ' ' || *p == '\t') p++;
+    if(!pipeline_id_valid(p)) {
+        pthread_mutex_lock(&g_pipeline_mu);
+        g_pipeline_id[0] = 0;
+        pthread_mutex_unlock(&g_pipeline_mu);
+        alog("pipeline: preferred (empty/invalid selection file)");
+        return;
+    }
+    pthread_mutex_lock(&g_pipeline_mu);
+    snprintf(g_pipeline_id, sizeof g_pipeline_id, "%s", p);
+    pthread_mutex_unlock(&g_pipeline_mu);
+    alog("pipeline: %s (loaded)", p);
+}
+
+int assistant_set_pipeline(const char * id)
+{
+    if(!id) id = "";
+    if(id[0] && !pipeline_id_valid(id)) return 0;
+    pthread_mutex_lock(&g_pipeline_mu);
+    snprintf(g_pipeline_id, sizeof g_pipeline_id, "%s", id);
+    pthread_mutex_unlock(&g_pipeline_mu);
+    FILE * f = fopen(A_PIPELINE_FILE ".tmp", "w");
+    if(!f) { alog("pipeline: cannot write selection file"); return 0; }
+    if(id[0]) fprintf(f, "%s\n", id);
+    int ok = fflush(f) == 0 && !ferror(f);
+    fclose(f);
+    if(!ok) { unlink(A_PIPELINE_FILE ".tmp"); return 0; }
+    chmod(A_PIPELINE_FILE ".tmp", 0600);
+    if(rename(A_PIPELINE_FILE ".tmp", A_PIPELINE_FILE) != 0) {
+        unlink(A_PIPELINE_FILE ".tmp");
+        alog("pipeline: cannot store selection file");
+        return 0;
+    }
+    alog("pipeline: %s (selected)", id[0] ? id : "preferred");
+    return 1;
+}
+
+void assistant_pipeline_get(char * out, size_t n)
+{
+    if(!out || n == 0) return;
+    pthread_mutex_lock(&g_pipeline_mu);
+    snprintf(out, n, "%s", g_pipeline_id);
+    pthread_mutex_unlock(&g_pipeline_mu);
 }
 
 /* ---------------- sockets ---------------- */
@@ -458,15 +531,24 @@ static void tts_download_play(const char * url, const char * mime)
     fclose(f);
     close(fd);
     alog("tts saved %s (%ld bytes)", fname, total);
-    char cmd[320];
-    snprintf(cmd, sizeof cmd, "gst-play-1.0 --no-interactive %s >/dev/null 2>&1", fname);
+    int vol = assistant_volume_pct();
+    if(vol < 0) vol = 0;
+    if(vol > 100) vol = 100;
+    if(vol <= 0) {
+        alog("tts muted");
+        unlink(fname);
+        return;
+    }
+    char cmd[384];
+    snprintf(cmd, sizeof cmd, "gst-play-1.0 --no-interactive --volume=%.2f %s >/dev/null 2>&1",
+             vol / 100.0, fname);
     int rc = system(cmd);
     if(rc != 0) {
         alog("gst-play rc=%d, trying aplay", rc);
         snprintf(cmd, sizeof cmd, "aplay -q %s >/dev/null 2>&1", fname);
         rc = system(cmd);
     }
-    alog("tts played rc=%d", rc);
+    alog("tts played rc=%d vol=%d%%", rc, vol);
     unlink(fname);
 }
 
@@ -480,10 +562,15 @@ static void assistant_interaction(int mic_fd)
     if(wsfd < 0) { alog("ws open failed"); assist_ui_fail("Немає зв'язку з Home Assistant"); return; }
     if(!ws_auth(wsfd)) { alog("ws auth failed"); close(wsfd); assist_ui_fail("Помилка авторизації Home Assistant"); return; }
 
-    char req[512];
+    char pid[80];
+    assistant_pipeline_get(pid, sizeof pid);
+    char pfield[112] = {0};
+    if(pid[0]) snprintf(pfield, sizeof pfield, "\"pipeline\":\"%s\",", pid);
+    alog("run pipeline=%s", pid[0] ? pid : "preferred");
+    char req[640];
     int rn = snprintf(req, sizeof req,
         "{\"id\":1,\"type\":\"assist_pipeline/run\",\"start_stage\":\"stt\",\"end_stage\":\"tts\","
-        "\"input\":{\"sample_rate\":16000},\"timeout\":75}");
+        "%s\"input\":{\"sample_rate\":16000},\"timeout\":75}", pfield);
     if(rn <= 0 || !ws_send(wsfd, 1, (const unsigned char *)req, strlen(req))) {
         close(wsfd);
         assist_ui_fail("Немає зв'язку з Home Assistant");
@@ -602,22 +689,47 @@ static void assistant_interaction(int mic_fd)
 /* ---------------- wake feedback chime ---------------- */
 
 static int g_chime_ok = 0;
+static int g_chime_vol = -1;
 
 static void wake_chime_prepare(void)
 {
+    int vol = assistant_volume_pct();
+    if(vol < 0) vol = 0;
+    if(vol > 100) vol = 100;
+    if(g_chime_ok && g_chime_vol == vol) return;
+    unsigned char * buf = (unsigned char *)malloc(wake_chime_wav_len);
+    if(!buf) { alog("chime: out of memory"); return; }
+    memcpy(buf, wake_chime_wav, wake_chime_wav_len);
+    if(vol < 100) {
+        /* embedded chime is 44-byte RIFF/WAVE header + 16-bit mono PCM */
+        for(size_t i = 44; i + 1 < wake_chime_wav_len; i += 2) {
+            int16_t s;
+            memcpy(&s, buf + i, 2);
+            int32_t v = (int32_t)s * vol / 100;
+            if(v > 32767) v = 32767;
+            else if(v < -32768) v = -32768;
+            int16_t o = (int16_t)v;
+            memcpy(buf + i, &o, 2);
+        }
+    }
     FILE * f = fopen("/tmp/tpp05_chime.wav", "wb");
-    if(!f) { alog("chime: cannot write /tmp/tpp05_chime.wav"); return; }
-    size_t w = fwrite(wake_chime_wav, 1, wake_chime_wav_len, f);
+    if(!f) { free(buf); alog("chime: cannot write /tmp/tpp05_chime.wav"); return; }
+    size_t w = fwrite(buf, 1, wake_chime_wav_len, f);
     fclose(f);
+    free(buf);
     g_chime_ok = (w == wake_chime_wav_len);
+    if(g_chime_ok) g_chime_vol = vol;
 }
 
 static void wake_chime_play(void)
 {
+    int vol = assistant_volume_pct();
+    if(vol <= 0) { alog("wake chime muted"); return; }
+    wake_chime_prepare();
     if(!g_chime_ok) return;
     int rc = system("aplay -q /tmp/tpp05_chime.wav >/dev/null 2>&1");
     if(rc != 0) rc = system("gst-play-1.0 --quiet --no-interactive /tmp/tpp05_chime.wav >/dev/null 2>&1");
-    alog("wake chime rc=%d", rc);
+    alog("wake chime rc=%d vol=%d%%", rc, vol);
 }
 
 static void mic_drain(int fd)

@@ -16,6 +16,10 @@ extern "C" {
 /* Builds the interpreter and resets the audio frontend.  Returns 0 on ok. */
 int wake_local_init(void);
 
+/* Changes the wake-word detector threshold while running.
+ * pct is the average model score in percent (e.g. 65 = old fixed 0.65). */
+void wake_local_set_cutoff_pct(int pct);
+
 /* Drops buffered audio/features and re-arms detection (cooldown ~300 ms). */
 void wake_local_reset(void);
 
