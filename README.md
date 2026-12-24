@@ -110,6 +110,8 @@ Home Assistant (REST API), керується з браузера, викори�
   * погода на скрінсейвері: світч `weather_on` (біля `screensaver`) і поле `weather_entity` у формі «Датчики та екран»; сутність зберігається в `entities.ini` (перезапис одного ключа, решта полів /save не зачіпає);
   * датчики й пороги: автояскравість за lux (логарифмічна крива до `lux_bright_max`, типово 100.00 lx;
     крок lux-налаштувань 0.01 lx), сон за ToF-присутністю (таймаут, яскравість/вимкнення),
+    підсвітка скрінсейвера за lux з окремими порогами `screensaver_lux_min`/`screensaver_lux_max`
+    і нижньою межею яскравості `screensaver_bright_min`,
     нічна тема за lux → `POST /settings`, `/tuya/data/ui/settings.ini`;
   * **Wi-Fi**: статус, скан мереж, підключення до нової мережі (див. «Захист Wi-Fi»);
   * **Bluetooth-проксі**: увімк./вимк., назва/зона/порт/ключ шифрування/mDNS/`avoid_wifi` → перезапуск;
@@ -275,8 +277,11 @@ ToF: присутній, якщо `0 < dist < presence_dist`), `lux_theme`, `lux
 ToF — `in_distance_raw` (scale 1, мм). `bg_opa_dark`, `bg_opa_light` — непрозорість фонового
 зображення у % для темної/світлої теми (0 — фон не видно, 100 — повністю; за замовчуванням 100 / 44).
 `screensaver` — 1/0: показувати скрінсейвер під час сну. `screensaver_lux` — 1/0 (типово 1):
-підсвітка скрінсейвера реагує на освітленість за тією ж кривою до `lux_bright_max` у діапазоні
-15%…100% від `presence_dim` (не нижче 1); 0 — фіксований `presence_dim`.
+підсвітка скрінсейвера реагує на освітленість між власними порогами
+`screensaver_lux_min` (типово 0.00 lx) і `screensaver_lux_max` (типово 100.00 lx), крок 0.01 lx,
+логарифмічна крива `(log10(lux+1) − log10(min+1)) / (log10(max+1) − log10(min+1))`;
+яскравість = `screensaver_bright_min` (0–128, типово 5) … `presence_dim` (якщо min > dim —
+обмежується до dim); `max` завжди > `min`; вимкнений `screensaver_lux` — фіксований `presence_dim`.
 `weather_on` — 1/0: показувати блок погоди внизу скрінсейвера.
 Пробудження по дотику не «продавлює» кнопку
 (`lv_indev_wait_release`). `GET /state` → `{"lux":…,"distance_mm":…,"presence":0|1,"brightness":…,"sleeping":…,"dark":…,"theme_mode":…,"ha_fail":…,"assistant_listen":0|1}` —
@@ -284,7 +289,7 @@ ToF — `in_distance_raw` (scale 1, мм). `bg_opa_dark`, `bg_opa_light` — н�
 
 ## Home Assistant інтеграція (`tpp05_panel`)
 
-Кастомна інтеграція для HA лежить у `ha/custom_components/tpp05_panel/` (v0.2.7, домен
+Кастомна інтеграція для HA лежить у `ha/custom_components/tpp05_panel/` (v0.2.9, домен
 `tpp05_panel`). Опитує панель раз на 3 с (`GET /state` + `GET /api/settings`), а керує через
 `POST /api/settings` (form-urlencoded, часткове оновлення), `POST /control` (`wake`, `theme_toggle`)
 і `POST /api/assist_pipeline` (id обраного Assist pipeline). Створює один пристрій
@@ -319,7 +324,7 @@ cp -r ha/custom_components/tpp05_panel /config/custom_components/
 | `sensor` | `lux` (Освітленість), `distance_mm` (Відстань), `brightness` (Яскравість екрана) |
 | `binary_sensor` | `presence` (Присутність), `sleeping` (Екран спить), `dark` (Темна тема), `wifi` (Wi-Fi), `ha_fail` (Помилка зв'язку з HA) |
 | `switch` | `auto_brightness`, `presence_on`, `lux_theme`, `screensaver`, `screensaver_lux` (Підсвітка скрінсейвера за lux), `weather_on`, `assistant_on` (Голосовий асистент), `mic_on` (Мікрофон) |
-| `number` | `bright_min`, `bright_max`, `presence_dim`, `presence_timeout`, `presence_dist`, `lux_theme_thresh` (lx, 0.01–1000, крок 0.01), `lux_bright_max` (lx, 0.10–1000, крок 0.01, типово 100.00), `bg_opa_dark`, `bg_opa_light`, `volume` (Гучність асистента, 0–100 %) |
+| `number` | `bright_min`, `bright_max`, `presence_dim`, `presence_timeout`, `presence_dist`, `lux_theme_thresh` (lx, 0.01–1000, крок 0.01), `lux_bright_max` (lx, 0.10–1000, крок 0.01, типово 100.00), `screensaver_lux_min` (lx, 0.00–999.99, крок 0.01, типово 0.00), `screensaver_lux_max` (lx, 0.01–1000, крок 0.01, типово 100.00), `screensaver_bright_min` (0–128, типово 5), `bg_opa_dark`, `bg_opa_light`, `volume` (Гучність асистента, 0–100 %) |
 | `select` | `theme_mode` (`auto`/`light`/`dark`), `presence_action` (Приглушити / Вимкнути підсвітку), `pipeline` (Мовний асистент — вибір pipeline HA; `preferred` або назва pipeline) |
 | `assist_satellite` | сателіт Assist на пристрої панелі (видно в Assist-пристроях HA; area успадковує від пристрою) |
 | `text` | `weather_entity` (Погода — сутність HA, напр. `weather.home`) |

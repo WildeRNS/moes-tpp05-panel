@@ -737,7 +737,7 @@ static bool ha_fetch_key(const char * key, char * out, size_t n)
 #define SETTINGS_FILE "/tuya/data/ui/settings.ini"
 enum { S_AUTO_BRIGHT, S_BRIGHT_MIN, S_BRIGHT_MAX, S_PRES_ON, S_PRES_ACTION, S_PRES_DIM,
        S_PRES_TIMEOUT, S_PRES_DIST, S_LUX_THEME, S_LUX_THRESH, S_LUX_BRIGHT_MAX, S_BG_OPA_DARK, S_BG_OPA_LIGHT,
-       S_SCREENSAVER, S_SS_LUX, S_WEATHER, S_ASSIST_ON, S_MIC_ON, S_ASSIST_START, S_ASSIST_END,
+       S_SCREENSAVER, S_SS_LUX, S_SS_LUX_MIN, S_SS_LUX_MAX, S_SS_BRIGHT_MIN, S_WEATHER, S_ASSIST_ON, S_MIC_ON, S_ASSIST_START, S_ASSIST_END,
        S_WAKE_THRESH, S_MIC_GAIN, S_VOLUME, S_COUNT };
 
 typedef struct { const char * key; const char * label; const char * hint; int def, val, min, max, kind; } setting_t;
@@ -756,7 +756,10 @@ static setting_t settings[S_COUNT] = {
     {"bg_opa_dark",       "Фон: непрозорість, темна тема", "% (0 — фон не видно, 100 — повністю)", 100, 100, 0, 100, 1},
     {"bg_opa_light",      "Фон: непрозорість, світла тема", "% (0 — фон не видно, 100 — повністю)", 44, 44, 0, 100, 1},
     {"screensaver",       "Скрінсейвер", "коли екран спить — притемнений фон + годинник по центру (замість тьмяного дашборда)", 1, 1, 0, 1, 0},
-    {"screensaver_lux",   "Скрінсейвер: підсвітка за lux", "підсвітка скрінсейвера залежить від освітленості (15%…presence_dim)", 1, 1, 0, 1, 0},
+    {"screensaver_lux",   "Скрінсейвер: підсвітка за lux", "підсвітка скрінсейвера залежить від освітленості (між нижнім і верхнім порогом)", 1, 1, 0, 1, 0},
+    {"screensaver_lux_min", "Скрінсейвер: нижній поріг, lx", "крок 0.01 lx; на цьому рівні й нижче — мінімальна підсвітка (screensaver_bright_min)", 0, 0, 0, 99999, 4},
+    {"screensaver_lux_max", "Скрінсейвер: верхній поріг, lx", "крок 0.01 lx; на цьому рівні й вище — presence_dim", 10000, 10000, 1, 100000, 4},
+    {"screensaver_bright_min", "Скрінсейвер: мін. яскравість", "нижня межа підсвітки скрінсейвера при темряві (верх — «Яскравість у сні»)", 5, 5, 0, 128, 1},
     {"weather_on",        "Погода на скрінсейвері", "іконка, температура й опис стану внизу екрана",    1, 1, 0, 1, 0},
     {"assistant_on",      "Голосовий асистент", "слухати wake word («Алекса») і відповідати на команди", 1, 1, 0, 1, 0},
     {"mic_on",            "Мікрофон", "фізичний запис із мікрофона; без нього асистент не слухає",    1, 1, 0, 1, 0},
@@ -769,6 +772,7 @@ static setting_t settings[S_COUNT] = {
 
 /* kind 3 settings are minutes-since-midnight, shown/edited as HH:MM; kind 4 are centilux (val = lx * 100) */
 static int setting_parse_time(const char * s);
+static void settings_normalize_lux(void);
 
 static void setting_format_value(int val, int kind, char * out, size_t cap)
 {
@@ -851,6 +855,18 @@ static void settings_load(void)
         }
     }
     fclose(f);
+    settings_normalize_lux();
+}
+
+/* keep the screensaver lux thresholds ordered: max must be above min */
+static void settings_normalize_lux(void)
+{
+    if(settings[S_SS_LUX_MAX].val <= settings[S_SS_LUX_MIN].val) {
+        if(settings[S_SS_LUX_MIN].val < settings[S_SS_LUX_MAX].max)
+            settings[S_SS_LUX_MAX].val = settings[S_SS_LUX_MIN].val + 1;
+        else
+            settings[S_SS_LUX_MIN].val = settings[S_SS_LUX_MAX].val - 1;
+    }
 }
 
 static void settings_apply_audio(void)
@@ -1801,6 +1817,7 @@ static int web_save_settings(const char * body, size_t blen)
         ent_changed = 1;
     }
     free(copy);
+    settings_normalize_lux();
     if(!changed && !ent_changed) return 0;
     FILE * f = fopen(SETTINGS_FILE ".tmp", "w");
     if(!f) return -1;
@@ -2133,6 +2150,7 @@ static int web_save_settings_partial(const char * body, size_t blen)
         q = amp ? amp + 1 : NULL;
     }
     free(copy);
+    settings_normalize_lux();
     if(has_went) {
         ents_file_set("weather_entity", went);
         ent_t * we = ent_find("weather_entity");
@@ -3940,14 +3958,20 @@ static int screensaver_target(void)
     int dim = settings[S_PRES_DIM].val;
     if(dim <= 0) return 0;
     if(!settings[S_SS_LUX].val || lux_sm < 0) return dim;
-    float full = (float)settings[S_LUX_BRIGHT_MAX].val / 100.0f;
-    if(full < 0.01f) full = 0.01f;
-    float denom = log10f(full + 1.0f);
-    float f = denom > 0.0001f ? log10f(lux_sm + 1.0f) / denom : 1.0f;
+    int bmin = settings[S_SS_BRIGHT_MIN].val;
+    if(bmin < 0) bmin = 0;
+    if(bmin > dim) bmin = dim;
+    float lo = (float)settings[S_SS_LUX_MIN].val / 100.0f;
+    float hi = (float)settings[S_SS_LUX_MAX].val / 100.0f;
+    if(hi <= lo) hi = lo + 0.01f;
+    float denom = log10f(hi + 1.0f) - log10f(lo + 1.0f);
+    float f = denom > 0.0001f
+        ? (log10f(lux_sm + 1.0f) - log10f(lo + 1.0f)) / denom
+        : (lux_sm >= hi ? 1.0f : 0.0f);
     if(f < 0) f = 0;
     if(f > 1) f = 1;
-    int v = (int)((float)dim * (0.15f + 0.85f * f) + 0.5f);
-    if(v < 1) v = 1;
+    int v = bmin + (int)((float)(dim - bmin) * f + 0.5f);
+    if(v < bmin) v = bmin;
     if(v > dim) v = dim;
     return v;
 }
