@@ -27,6 +27,8 @@ SWITCHES: tuple[Tpp05SwitchDescription, ...] = (
                            name="Темна тема за освітленістю", icon="mdi:theme-light-dark"),
     Tpp05SwitchDescription(key="screensaver", setting_key="screensaver",
                            name="Скрінсейвер", icon="mdi:clock-outline"),
+    Tpp05SwitchDescription(key="screensaver_lux", setting_key="screensaver_lux",
+                           name="Підсвітка скрінсейвера за lux", icon="mdi:brightness-auto"),
     Tpp05SwitchDescription(key="weather_on", setting_key="weather_on",
                            name="Погода на скрінсейвері", icon="mdi:weather-partly-cloudy"),
     Tpp05SwitchDescription(key="assistant_on", setting_key="assistant_on",

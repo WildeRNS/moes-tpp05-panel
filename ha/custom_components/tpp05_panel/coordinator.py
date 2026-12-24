@@ -114,7 +114,7 @@ class Tpp05Coordinator(DataUpdateCoordinator[dict[str, Any]]):
             raise HomeAssistantError(f"Panel rejected request {path}: {result!r}")
         await self.async_request_refresh()
 
-    async def async_set_setting(self, key: str, value: int | str) -> None:
+    async def async_set_setting(self, key: str, value: int | float | str) -> None:
         await self.async_post("/api/settings", {key: value})
 
     async def async_control(self, action: str) -> None:

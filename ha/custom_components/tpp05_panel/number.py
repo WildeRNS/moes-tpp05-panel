@@ -16,6 +16,7 @@ from .entity import Tpp05Entity
 @dataclass(frozen=True, kw_only=True)
 class Tpp05NumberDescription(NumberEntityDescription):
     setting_key: str
+    centilux: bool = False
 
 
 NUMBERS: tuple[Tpp05NumberDescription, ...] = (
@@ -41,8 +42,12 @@ NUMBERS: tuple[Tpp05NumberDescription, ...] = (
                            native_unit_of_measurement="mm", mode=NumberMode.BOX),
     Tpp05NumberDescription(key="lux_theme_thresh", setting_key="lux_theme_thresh",
                            name="Поріг темної теми", icon="mdi:brightness-6",
-                           native_min_value=1, native_max_value=1000, native_step=1,
-                           native_unit_of_measurement="lx", mode=NumberMode.BOX),
+                           native_min_value=0.01, native_max_value=1000.0, native_step=0.01,
+                           native_unit_of_measurement="lx", mode=NumberMode.BOX, centilux=True),
+    Tpp05NumberDescription(key="lux_bright_max", setting_key="lux_bright_max",
+                           name="Повна яскравість при", icon="mdi:brightness-7",
+                           native_min_value=0.10, native_max_value=1000.0, native_step=0.01,
+                           native_unit_of_measurement="lx", mode=NumberMode.BOX, centilux=True),
     Tpp05NumberDescription(key="bg_opa_dark", setting_key="bg_opa_dark",
                            name="Фон: непрозорість (темна тема)", icon="mdi:opacity",
                            native_min_value=0, native_max_value=100, native_step=1,
@@ -78,4 +83,8 @@ class Tpp05Number(Tpp05Entity, NumberEntity):
         return float(value) if value is not None else None
 
     async def async_set_native_value(self, value: float) -> None:
-        await self.coordinator.async_set_setting(self.entity_description.setting_key, int(round(value)))
+        if self.entity_description.centilux:
+            payload: int | float | str = f"{value:.2f}"
+        else:
+            payload = int(round(value))
+        await self.coordinator.async_set_setting(self.entity_description.setting_key, payload)

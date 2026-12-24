@@ -736,8 +736,8 @@ static bool ha_fetch_key(const char * key, char * out, size_t n)
 /* ---------- settings (web-editable, settings.ini) ---------- */
 #define SETTINGS_FILE "/tuya/data/ui/settings.ini"
 enum { S_AUTO_BRIGHT, S_BRIGHT_MIN, S_BRIGHT_MAX, S_PRES_ON, S_PRES_ACTION, S_PRES_DIM,
-       S_PRES_TIMEOUT, S_PRES_DIST, S_LUX_THEME, S_LUX_THRESH, S_BG_OPA_DARK, S_BG_OPA_LIGHT,
-       S_SCREENSAVER, S_WEATHER, S_ASSIST_ON, S_MIC_ON, S_ASSIST_START, S_ASSIST_END,
+       S_PRES_TIMEOUT, S_PRES_DIST, S_LUX_THEME, S_LUX_THRESH, S_LUX_BRIGHT_MAX, S_BG_OPA_DARK, S_BG_OPA_LIGHT,
+       S_SCREENSAVER, S_SS_LUX, S_WEATHER, S_ASSIST_ON, S_MIC_ON, S_ASSIST_START, S_ASSIST_END,
        S_WAKE_THRESH, S_MIC_GAIN, S_VOLUME, S_COUNT };
 
 typedef struct { const char * key; const char * label; const char * hint; int def, val, min, max, kind; } setting_t;
@@ -751,10 +751,12 @@ static setting_t settings[S_COUNT] = {
     {"presence_timeout",  "Час без присутності, с", "чекати перед сном",                         60, 60, 5, 3600, 1},
     {"presence_dist",     "Поріг відстані, мм", "ближче порогу = людина поруч",               1500, 1500, 200, 4000, 1},
     {"lux_theme",         "Темна тема за освітленістю", "темна, коли lux нижче порогу",           1, 1, 0, 1, 0},
-    {"lux_theme_thresh",  "Поріг темної теми, lx", "",                                            5, 5, 1, 1000, 1},
+    {"lux_theme_thresh",  "Поріг темної теми, lx", "крок 0.01 lx; темна тема, коли lux нижче порогу", 500, 500, 1, 100000, 4},
+    {"lux_bright_max",    "Повна яскравість при, lx", "крок 0.01 lx; при цьому lux яскравість максимальна", 10000, 10000, 10, 100000, 4},
     {"bg_opa_dark",       "Фон: непрозорість, темна тема", "% (0 — фон не видно, 100 — повністю)", 100, 100, 0, 100, 1},
     {"bg_opa_light",      "Фон: непрозорість, світла тема", "% (0 — фон не видно, 100 — повністю)", 44, 44, 0, 100, 1},
     {"screensaver",       "Скрінсейвер", "коли екран спить — притемнений фон + годинник по центру (замість тьмяного дашборда)", 1, 1, 0, 1, 0},
+    {"screensaver_lux",   "Скрінсейвер: підсвітка за lux", "підсвітка скрінсейвера залежить від освітленості (15%…presence_dim)", 1, 1, 0, 1, 0},
     {"weather_on",        "Погода на скрінсейвері", "іконка, температура й опис стану внизу екрана",    1, 1, 0, 1, 0},
     {"assistant_on",      "Голосовий асистент", "слухати wake word («Алекса») і відповідати на команди", 1, 1, 0, 1, 0},
     {"mic_on",            "Мікрофон", "фізичний запис із мікрофона; без нього асистент не слухає",    1, 1, 0, 1, 0},
@@ -765,7 +767,42 @@ static setting_t settings[S_COUNT] = {
     {"volume",            "Гучність асистента, %", "TTS і звук активації (0–100)",                   100, 100, 0, 100, 1},
 };
 
-/* kind 3 settings are minutes-since-midnight, shown/edited as HH:MM */
+/* kind 3 settings are minutes-since-midnight, shown/edited as HH:MM; kind 4 are centilux (val = lx * 100) */
+static int setting_parse_time(const char * s);
+
+static void setting_format_value(int val, int kind, char * out, size_t cap)
+{
+    if(kind == 4) snprintf(out, cap, "%.2f", val / 100.0f);
+    else snprintf(out, cap, "%d", val);
+}
+
+static int setting_parse_value(const setting_t * st, const char * s)
+{
+    while(*s == ' ' || *s == '\t') s++;
+    if(st->kind == 3) return setting_parse_time(s);
+    if(st->kind == 4) {
+        char * end = NULL;
+        float v = strtof(s, &end);
+        while(end && (*end == ' ' || *end == '\t')) end++;
+        if(end == s || (end && *end)) return -1;
+        return (int)lroundf(v * 100.0f);
+    }
+    char * end = NULL;
+    long v = strtol(s, &end, 10);
+    while(end && (*end == ' ' || *end == '\t')) end++;
+    if(end == s || (end && *end)) return -1;
+    if(v < -1000000 || v > 1000000) return -1;
+    return (int)v;
+}
+
+static void settings_write_file(FILE * f)
+{
+    for(int i = 0; i < S_COUNT; i++) {
+        if(settings[i].kind == 4) fprintf(f, "%s=%.2f\n", settings[i].key, settings[i].val / 100.0f);
+        else fprintf(f, "%s=%d\n", settings[i].key, settings[i].val);
+    }
+}
+
 static void setting_time_text(int mins, char * out, size_t cap)
 {
     if(mins < 0) mins = 0;
@@ -805,7 +842,8 @@ static void settings_load(void)
         *eq = 0;
         for(int i = 0; i < S_COUNT; i++) {
             if(strcmp(settings[i].key, line) == 0) {
-                int v = atoi(eq + 1);
+                int v = setting_parse_value(&settings[i], eq + 1);
+                if(v < 0) continue;
                 if(v < settings[i].min) v = settings[i].min;
                 if(v > settings[i].max) v = settings[i].max;
                 settings[i].val = v;
@@ -1449,7 +1487,7 @@ static size_t web_page(char * buf, size_t cap)
         "<a href=\"/state\">/state (JSON)</a></p>");
 
     char luxs[24], dists[24];
-    if(lux_sm >= 0) snprintf(luxs, sizeof luxs, "%.1f lx", lux_sm); else snprintf(luxs, sizeof luxs, "—");
+    if(lux_sm >= 0) snprintf(luxs, sizeof luxs, "%.2f lx", lux_sm); else snprintf(luxs, sizeof luxs, "—");
     if(dist_mm >= 0) snprintf(dists, sizeof dists, "%d мм", dist_mm); else snprintf(dists, sizeof dists, "—");
     o = ap(buf, o, cap, "<div class=\"stats\">"
         "<span class=\"pill\">Світло <b>%s</b></span>"
@@ -1619,12 +1657,16 @@ static size_t web_page(char * buf, size_t cap)
             o = ap(buf, o, cap, "<label class=\"check\"><input type=\"checkbox\" name=\"%s\" value=\"1\"%s>"
                 "<span class=\"t\">%s<small>%s</small></span></label>",
                 st->key, st->val ? " checked" : "", st->label, st->hint);
-        } else if(st->kind == 1) {
-            o = ap(buf, o, cap, "<label class=\"field\">%s <span class=\"key\">%s · %d–%d</span>"
-                "<input type=\"number\" name=\"%s\" value=\"%d\" min=\"%d\" max=\"%d\" step=\"1\">"
+        } else if(st->kind == 1 || st->kind == 4) {
+            char vs[24], mins[24], maxs[24];
+            setting_format_value(st->val, st->kind, vs, sizeof vs);
+            setting_format_value(st->min, st->kind, mins, sizeof mins);
+            setting_format_value(st->max, st->kind, maxs, sizeof maxs);
+            o = ap(buf, o, cap, "<label class=\"field\">%s <span class=\"key\">%s · %s–%s%s</span>"
+                "<input type=\"number\" name=\"%s\" value=\"%s\" min=\"%s\" max=\"%s\" step=\"%s\">"
                 "<small>%s</small></label>",
-                st->label, st->key, st->min, st->max,
-                st->key, st->val, st->min, st->max, st->hint);
+                st->label, st->key, mins, maxs, st->kind == 4 ? " lx" : "",
+                st->key, vs, mins, maxs, st->kind == 4 ? "0.01" : "1", st->hint);
         } else {
             o = ap(buf, o, cap, "<label class=\"field\">%s <span class=\"key\">%s</span>"
                 "<select name=\"%s\">"
@@ -1738,7 +1780,7 @@ static int web_save_settings(const char * body, size_t blen)
             } else {
                 int idx = settings_index(key);
                 if(idx >= 0) {
-                    int v = settings[idx].kind == 3 ? setting_parse_time(val) : atoi(val);
+                    int v = setting_parse_value(&settings[idx], val);
                     if(v >= 0) {
                         if(v < settings[idx].min) v = settings[idx].min;
                         if(v > settings[idx].max) v = settings[idx].max;
@@ -1762,7 +1804,7 @@ static int web_save_settings(const char * body, size_t blen)
     if(!changed && !ent_changed) return 0;
     FILE * f = fopen(SETTINGS_FILE ".tmp", "w");
     if(!f) return -1;
-    for(int i = 0; i < S_COUNT; i++) fprintf(f, "%s=%d\n", settings[i].key, settings[i].val);
+    settings_write_file(f);
     fclose(f);
     chmod(SETTINGS_FILE ".tmp", 0600);
     rename(SETTINGS_FILE ".tmp", SETTINGS_FILE);
@@ -2078,7 +2120,7 @@ static int web_save_settings_partial(const char * body, size_t blen)
             } else {
                 int idx = settings_index(key);
                 if(idx >= 0) {
-                    int v = settings[idx].kind == 3 ? setting_parse_time(val) : atoi(val);
+                    int v = setting_parse_value(&settings[idx], val);
                     if(v >= 0) {
                         if(v < settings[idx].min) v = settings[idx].min;
                         if(v > settings[idx].max) v = settings[idx].max;
@@ -2101,7 +2143,7 @@ static int web_save_settings_partial(const char * body, size_t blen)
     if(changed) {
         FILE * f = fopen(SETTINGS_FILE ".tmp", "w");
         if(!f) return -1;
-        for(int i = 0; i < S_COUNT; i++) fprintf(f, "%s=%d\n", settings[i].key, settings[i].val);
+        settings_write_file(f);
         fclose(f);
         chmod(SETTINGS_FILE ".tmp", 0600);
         rename(SETTINGS_FILE ".tmp", SETTINGS_FILE);
@@ -2139,8 +2181,12 @@ static int web_control(const char * body, size_t blen)
 static int web_api_settings_json(char * buf, size_t cap)
 {
     int o = snprintf(buf, cap, "{");
-    for(int i = 0; i < S_COUNT; i++)
-        o += snprintf(buf + o, cap - (size_t)o, "%s\"%s\":%d", i ? "," : "", settings[i].key, settings[i].val);
+    for(int i = 0; i < S_COUNT; i++) {
+        if(settings[i].kind == 4)
+            o += snprintf(buf + o, cap - (size_t)o, "%s\"%s\":%.2f", i ? "," : "", settings[i].key, settings[i].val / 100.0f);
+        else
+            o += snprintf(buf + o, cap - (size_t)o, "%s\"%s\":%d", i ? "," : "", settings[i].key, settings[i].val);
+    }
     char we[256];
     json_escape(ENT("weather_entity"), we, sizeof we);
     o += snprintf(buf + o, cap - (size_t)o, ",\"weather_entity\":\"%s\",\"theme_mode\":\"%s\"}",
@@ -2657,7 +2703,7 @@ static void theme_check_time(void)
     }
     if(settings[S_LUX_THEME].val) {
         if(lux_sm >= 0) {
-            float th = (float)settings[S_LUX_THRESH].val;
+            float th = (float)settings[S_LUX_THRESH].val / 100.0f;
             if(lux_sm < th) last_lux_dark = 1;
             else if(lux_sm > th * 1.6f) last_lux_dark = 0;
         }
@@ -3877,12 +3923,32 @@ static int auto_brightness_target(void)
     int bmin = settings[S_BRIGHT_MIN].val, bmax = settings[S_BRIGHT_MAX].val;
     if(bmax < bmin) bmax = bmin;
     if(lux_sm < 0) return bl_target >= 0 ? bl_target : (backlight_now >= 0 ? backlight_now : bmin);
-    float f = log10f(lux_sm + 1.0f) / 3.0f;   /* 1000 lx -> 1.0 */
+    float full = (float)settings[S_LUX_BRIGHT_MAX].val / 100.0f;
+    if(full < 0.01f) full = 0.01f;
+    float denom = log10f(full + 1.0f);
+    float f = denom > 0.0001f ? log10f(lux_sm + 1.0f) / denom : 1.0f;   /* lux_bright_max lx -> 1.0 */
     if(f < 0) f = 0;
     if(f > 1) f = 1;
     int v = bmin + (int)((bmax - bmin) * f + 0.5f);
     if(v < bmin) v = bmin;
     if(v > bmax) v = bmax;
+    return v;
+}
+
+static int screensaver_target(void)
+{
+    int dim = settings[S_PRES_DIM].val;
+    if(dim <= 0) return 0;
+    if(!settings[S_SS_LUX].val || lux_sm < 0) return dim;
+    float full = (float)settings[S_LUX_BRIGHT_MAX].val / 100.0f;
+    if(full < 0.01f) full = 0.01f;
+    float denom = log10f(full + 1.0f);
+    float f = denom > 0.0001f ? log10f(lux_sm + 1.0f) / denom : 1.0f;
+    if(f < 0) f = 0;
+    if(f > 1) f = 1;
+    int v = (int)((float)dim * (0.15f + 0.85f * f) + 0.5f);
+    if(v < 1) v = 1;
+    if(v > dim) v = dim;
     return v;
 }
 
@@ -3961,7 +4027,7 @@ static void sensor_timer_cb(lv_timer_t * t)
     if(want_sleep && !screen_sleeping) {
         pre_sleep_brightness = bl_target >= 0 ? bl_target : (backlight_now >= 0 ? backlight_now : settings[S_BRIGHT_MAX].val);
         /* screensaver needs to stay visible: always dim, never turn the panel fully off */
-        if(settings[S_SCREENSAVER].val) backlight_go(settings[S_PRES_DIM].val);
+        if(settings[S_SCREENSAVER].val) backlight_go(screensaver_target());
         else backlight_go(settings[S_PRES_ACTION].val == 1 ? 0 : settings[S_PRES_DIM].val);   /* fade out */
         screen_sleeping = 1;
     } else if(!want_sleep && screen_sleeping) {
@@ -3973,6 +4039,8 @@ static void sensor_timer_cb(lv_timer_t * t)
 
     /* auto brightness while awake: only set the target, the 25 ms ramp smooths it */
     if(!screen_sleeping && settings[S_AUTO_BRIGHT].val) backlight_go(auto_brightness_target());
+    /* screensaver backlight follows ambient light when enabled */
+    if(screen_sleeping && settings[S_SCREENSAVER].val) backlight_go(screensaver_target());
 
     /* header clock + date: "16:16, ср, 23" (Kyiv) */
     {
