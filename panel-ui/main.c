@@ -921,6 +921,7 @@ static bool ha_fetch_key(const char * key, char * out, size_t n)
 #define SETTINGS_FILE "/tuya/data/ui/settings.ini"
 enum { S_AUTO_BRIGHT, S_BRIGHT_MIN, S_BRIGHT_MAX, S_PRES_ON, S_PRES_ACTION, S_PRES_DIM,
        S_PRES_TIMEOUT, S_PRES_DIST, S_LUX_THEME, S_LUX_THRESH, S_LUX_BRIGHT_MAX, S_BG_OPA_DARK, S_BG_OPA_LIGHT,
+       S_CARD_OPA_DARK, S_CARD_OPA_LIGHT,
        S_SCREENSAVER, S_SS_LUX, S_SS_LUX_MIN, S_SS_LUX_MAX, S_SS_BRIGHT_MIN, S_SS_BRIGHT_MAX, S_WEATHER, S_ASSIST_ON, S_MIC_ON, S_ASSIST_START, S_ASSIST_END,
        S_WAKE_THRESH, S_MIC_GAIN, S_VOLUME, S_COUNT };
 
@@ -939,6 +940,8 @@ static setting_t settings[S_COUNT] = {
     {"lux_bright_max",    "Повна яскравість при, lx", "крок 0.01 lx; при цьому lux яскравість максимальна", 10000, 10000, 10, 100000, 4},
     {"bg_opa_dark",       "Фон: непрозорість, темна тема", "% (0 — фон не видно, 100 — повністю)", 100, 100, 0, 100, 1},
     {"bg_opa_light",      "Фон: непрозорість, світла тема", "% (0 — фон не видно, 100 — повністю)", 44, 44, 0, 100, 1},
+    {"card_opa_dark",     "Вікна: непрозорість, темна тема", "% (0 — прозорі, 100 — повністю)", 50, 50, 0, 100, 1},
+    {"card_opa_light",    "Вікна: непрозорість, світла тема", "% (0 — прозорі, 100 — повністю)", 50, 50, 0, 100, 1},
     {"screensaver",       "Скрінсейвер", "коли екран спить — притемнений фон + годинник по центру (замість тьмяного дашборда)", 1, 1, 0, 1, 0},
     {"screensaver_lux",   "Скрінсейвер: підсвітка за lux", "підсвітка скрінсейвера залежить від освітленості (між нижнім і верхнім порогом)", 1, 1, 0, 1, 0},
     {"screensaver_lux_min", "Скрінсейвер: нижній поріг, lx", "крок 0.01 lx; на цьому рівні й нижче — мінімальна підсвітка (screensaver_bright_min)", 0, 0, 0, 99999, 4},
@@ -1947,31 +1950,223 @@ static const char WEB_CSS[] =
 ".warn{color:#c8933a;font-size:12px;margin:10px 0 0}"
 ".scanlist{display:flex;flex-wrap:wrap;gap:6px;margin:2px 0 12px}"
 ".scanlist .chip{cursor:pointer}"
-".scanlist .chip:hover{border-color:#2ecc71}";
+".scanlist .chip:hover{border-color:#2ecc71}"
+".tabs{display:flex;gap:6px;overflow-x:auto;padding:2px 0 14px;position:sticky;top:0;background:#0f1115;z-index:5;scrollbar-width:thin}"
+".tabbtn{background:#171b22;border:1px solid #232a36;color:#9fb3c8;font:600 13px/1.2 system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;padding:9px 12px;border-radius:9px;cursor:pointer;white-space:nowrap;flex:0 0 auto}"
+".tabbtn:hover{border-color:#2ecc71;color:#dfe3ea}"
+".tabbtn.active{background:#1A9C4B;border-color:#1A9C4B;color:#fff}"
+".tabpane{display:none}.tabpane.active{display:block}"
+".tabintro{color:#8b93a3;font-size:13px;line-height:1.5;margin:0 0 14px;max-width:780px}"
+".desc{color:#8b93a3;font-size:12.5px;line-height:1.5;margin:0 0 12px}"
+".card h2{margin-bottom:8px}"
+"details.group{background:#12161e;border:1px solid #232a36;border-radius:12px;padding:12px 14px;margin:0 0 12px}"
+"details.group>summary{cursor:pointer;color:#8fe3ac;font-weight:600;font-size:12.5px;letter-spacing:.6px;text-transform:uppercase;list-style-position:outside}"
+"details.group[open]>summary{margin-bottom:10px}"
+".chips a.chip{text-decoration:none;color:#9fb3c8}.chips a.chip:hover{border-color:#2ecc71;color:#dfe3ea}"
+".relayrow{display:flex;align-items:center;gap:10px;padding:10px 0;border-bottom:1px solid #232a36}"
+".relayrow:last-child{border-bottom:0;padding-bottom:0}"
+".relayrow .rname{font-weight:600;color:#dfe3ea}"
+".relayrow .rstate{margin-left:auto}"
+".relayrow form{margin:0}.relayrow button{padding:7px 12px;font-size:12.5px}"
+".pair{border:1px solid #232a36;border-radius:10px;padding:10px 12px;margin:0 0 10px;background:#12161e}"
+".pairtitle{font-size:12.5px;font-weight:600;color:#8fe3ac;margin:0 0 8px;letter-spacing:.4px;text-transform:uppercase}"
+".grid.two{grid-template-columns:repeat(2,minmax(0,1fr))}"
+"@media(max-width:600px){.grid.two{grid-template-columns:1fr}}";
+
+static size_t web_setting_field(char * buf, size_t o, size_t cap, int idx)
+{
+    if(idx < 0 || idx >= S_COUNT) return o;
+    setting_t * st = &settings[idx];
+    if(st->kind == 0) {
+        o = ap(buf, o, cap, "<label class='check'><input type='checkbox' name='%s' value='1'%s>"
+            "<span class='t'>%s<small>%s</small></span></label>",
+            st->key, st->val ? " checked" : "", st->label, st->hint);
+    } else if(st->kind == 1 || st->kind == 4) {
+        char vs[24], mins[24], maxs[24];
+        setting_format_value(st->val, st->kind, vs, sizeof vs);
+        setting_format_value(st->min, st->kind, mins, sizeof mins);
+        setting_format_value(st->max, st->kind, maxs, sizeof maxs);
+        o = ap(buf, o, cap, "<label class='field'>%s <span class='key'>%s · %s–%s%s</span>"
+            "<input type='number' name='%s' value='%s' min='%s' max='%s' step='%s'>"
+            "<small>%s</small></label>",
+            st->label, st->key, mins, maxs, st->kind == 4 ? " lx" : "",
+            st->key, vs, mins, maxs, st->kind == 4 ? "0.01" : "1", st->hint);
+    } else if(st->kind == 2) {
+        o = ap(buf, o, cap, "<label class='field'>%s <span class='key'>%s</span>"
+            "<select name='%s'>"
+            "<option value='0'%s>Приглушити (до «яскравість у сні»)</option>"
+            "<option value='1'%s>Вимкнути підсвітку</option></select>"
+            "<small>%s</small></label>",
+            st->label, st->key, st->key,
+            st->val == 0 ? " selected" : "", st->val == 1 ? " selected" : "", st->hint);
+    } else if(st->kind == 3) {
+        char ts[8];
+        setting_time_text(st->val, ts, sizeof ts);
+        o = ap(buf, o, cap, "<label class='field'>%s <span class='key'>%s</span>"
+            "<input type='time' name='%s' value='%s'><small>%s</small></label>",
+            st->label, st->key, st->key, ts, st->hint);
+    }
+    return o;
+}
+
+static size_t web_setting_fields(char * buf, size_t o, size_t cap, const int * idxs, int n)
+{
+    for(int i = 0; i < n; i++) o = web_setting_field(buf, o, cap, idxs[i]);
+    return o;
+}
+
+static size_t web_section_open(char * buf, size_t o, size_t cap, const char * title, const char * desc)
+{
+    return ap(buf, o, cap, "<section class='card'><h2>%s</h2><p class='desc'>%s</p><div class='grid'>", title, desc);
+}
+static size_t web_section_close(char * buf, size_t o, size_t cap)
+{
+    return ap(buf, o, cap, "</div></section>");
+}
+
+static size_t web_ent_field(char * buf, size_t o, size_t cap, const char * key)
+{
+    for(int i = 0; i < ENTS_N; i++) {
+        if(strcmp(ents[i].key, key) == 0) {
+            char esc[160];
+            html_escape(ents[i].val, esc, sizeof esc);
+            return ap(buf, o, cap, "<label class='field'>%s <span class='key'>%s</span>"
+                "<input type='text' name='%s' value='%s' spellcheck='false' autocomplete='off' autocapitalize='off'></label>",
+                ents[i].label, ents[i].key, ents[i].key, esc);
+        }
+    }
+    return o;
+}
+
+static size_t web_ent_keys(char * buf, size_t o, size_t cap, const char * const * keys, int n)
+{
+    for(int i = 0; i < n; i++) o = web_ent_field(buf, o, cap, keys[i]);
+    return o;
+}
+
+static int config_set_theme_mode(int mode);
+static int relay_read(int id);
+static size_t web_relay_row(char * buf, size_t o, size_t cap, int id)
+{
+    int on = relay_read(id);
+    return ap(buf, o, cap,
+        "<div class='relayrow'><span class='rname'>Реле %d</span>"
+        "<span class='chip rstate'>Стан <b class='%s'>%s</b></span>"
+        "<form method='post' action='/relay'>"
+        "<input type='hidden' name='relay' value='%d'><input type='hidden' name='on' value='%d'>"
+        "<button type='submit'>%s</button></form></div>",
+        id, on ? "on" : "off", on ? "Увімкнено" : "Вимкнено",
+        id, on ? 0 : 1, on ? "Вимкнути" : "Увімкнути");
+}
+
+static size_t web_light_pair(char * buf, size_t o, size_t cap, int n)
+{
+    char ke[40], kn[40];
+    snprintf(ke, sizeof ke, "home_light_%d_entity", n);
+    snprintf(kn, sizeof kn, "home_light_%d_name", n);
+    o = ap(buf, o, cap, "<div class='pair'><div class='pairtitle'>Світло %d</div><div class='grid two'>", n);
+    o = web_ent_field(buf, o, cap, ke);
+    o = web_ent_field(buf, o, cap, kn);
+    return ap(buf, o, cap, "</div></div>");
+}
+
+/* built-in relays: /sys/class/gpio/KC_CTL1 and KC_CTL2 (active high) */
+static int relay_read(int id)
+{
+    if(id != 1 && id != 2) return 0;
+    char path[64];
+    snprintf(path, sizeof path, "/sys/class/gpio/KC_CTL%d/value", id);
+    FILE * f = fopen(path, "r");
+    if(!f) return 0;
+    int v = 0;
+    if(fscanf(f, "%d", &v) != 1) v = 0;
+    fclose(f);
+    return v ? 1 : 0;
+}
+static int relay_write(int id, int on)
+{
+    if(id != 1 && id != 2) return -1;
+    char path[64];
+    snprintf(path, sizeof path, "/sys/class/gpio/KC_CTL%d/value", id);
+    FILE * f = fopen(path, "w");
+    if(!f) return -1;
+    fputs(on ? "1" : "0", f);
+    if(fclose(f) != 0) return -1;
+    return relay_read(id) == (on ? 1 : 0) ? 0 : -1;
+}
+
+static size_t web_ent_fields(char * buf, size_t o, size_t cap, int from, int to)
+{
+    char esc[160];
+    for(int i = from; i < to; i++) {
+        html_escape(ents[i].val, esc, sizeof esc);
+        o = ap(buf, o, cap, "<label class='field'>%s <span class='key'>%s</span>"
+            "<input type='text' name='%s' value='%s' spellcheck='false' autocomplete='off' autocapitalize='off'></label>",
+            ents[i].label, ents[i].key, ents[i].key, esc);
+    }
+    return o;
+}
 
 static size_t web_page(char * buf, size_t cap)
 {
     size_t o = 0;
-    o = ap(buf, o, cap, "<!doctype html><html lang=\"uk\"><head><meta charset=\"utf-8\">"
-        "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
-        "<title>Панель керування MOES TPP05-Z(US) — налаштування</title><style>%s</style></head><body><div class=\"wrap\">", WEB_CSS);
-    o = ap(buf, o, cap, "<h1>Панель керування MOES TPP05-Z(US)</h1><p class=\"sub\">192.168.5.140 · веб-керування дашбордом · "
-        "<a href=\"/state\">/state (JSON)</a></p>");
+    o = ap(buf, o, cap, "<!doctype html><html lang='uk'><head><meta charset='utf-8'>"
+        "<meta name='viewport' content='width=device-width,initial-scale=1'>"
+        "<title>Панель керування MOES TPP05-Z(US) — налаштування</title><style>%s</style></head><body><div class='wrap'>", WEB_CSS);
+    o = ap(buf, o, cap, "<h1>Панель керування MOES TPP05-Z(US)</h1><p class='sub'>192.168.5.140 · веб-керування дашбордом · "
+        "<a href='/state'>/state (JSON)</a></p>");
 
     char luxs[24], dists[24];
     if(lux_sm >= 0) snprintf(luxs, sizeof luxs, "%.2f lx", lux_sm); else snprintf(luxs, sizeof luxs, "—");
     if(dist_mm >= 0) snprintf(dists, sizeof dists, "%d мм", dist_mm); else snprintf(dists, sizeof dists, "—");
-    o = ap(buf, o, cap, "<div class=\"stats\">"
-        "<span class=\"pill\">Світло <b>%s</b></span>"
-        "<span class=\"pill\">Відстань <b>%s</b></span>"
-        "<span class=\"pill\">Присутність <b class=\"%s\">%s</b></span>"
-        "<span class=\"pill\">Яскравість <b>%d / %d</b></span>"
-        "<span class=\"pill\">Екран <b class=\"%s\">%s</b></span>"
-        "<span class=\"pill\">Тема <b>%s</b></span></div>",
+
+    char ts[8], te[8];
+    setting_time_text(settings[S_ASSIST_START].val, ts, sizeof ts);
+    setting_time_text(settings[S_ASSIST_END].val, te, sizeof te);
+    int hw_muted = hw_mic_muted();
+    const char * st_txt, * st_cls;
+    if(!settings[S_ASSIST_ON].val) { st_txt = "вимкнено (асистент)"; st_cls = "off"; }
+    else if(hw_muted) { st_txt = "вимкнено (фізичний mute)"; st_cls = "off"; }
+    else if(!settings[S_MIC_ON].val) { st_txt = "вимкнено (мікрофон)"; st_cls = "off"; }
+    else if(!assistant_schedule_active()) { st_txt = "вимкнено (поза розкладом)"; st_cls = "off"; }
+    else { st_txt = "слухає"; st_cls = "on"; }
+    char pid[80], pshow[96];
+    assistant_pipeline_get(pid, sizeof pid);
+    snprintf(pshow, sizeof pshow, "%s", pid[0] ? pid : "за замовчуванням HA");
+
+    o = ap(buf, o, cap,
+        "<nav class='tabs' role='tablist' aria-label='Розділи'>"
+        "<button type='button' class='tabbtn active' data-tab='overview' role='tab' aria-controls='overview' aria-selected='true'>Огляд</button>"
+        "<button type='button' class='tabbtn' data-tab='display' role='tab' aria-controls='display' aria-selected='false'>Екран і датчики</button>"
+        "<button type='button' class='tabbtn' data-tab='assistant' role='tab' aria-controls='assistant' aria-selected='false'>Асистент</button>"
+        "<button type='button' class='tabbtn' data-tab='home' role='tab' aria-controls='home' aria-selected='false'>Дім</button>"
+        "<button type='button' class='tabbtn' data-tab='lights' role='tab' aria-controls='lights' aria-selected='false'>Світло</button>"
+        "</nav>");
+
+    /* ===== Overview: live state + relays + network + diagnostics ===== */
+    o = ap(buf, o, cap,
+        "<div class='tabpane active' id='overview' role='tabpanel'>"
+        "<p class='tabintro'>Огляд стану панелі, керування реле, мережеві сервіси та діагностика. Тут лише перегляд — оновіть сторінку, щоб побачити свіжі значення.</p>"
+        "<section class='card'><h2>Зараз</h2><div class='stats'>"
+        "<span class='pill'>Світло <b>%s</b></span>"
+        "<span class='pill'>Відстань <b>%s</b></span>"
+        "<span class='pill'>Присутність <b class='%s'>%s</b></span>"
+        "<span class='pill'>Яскравість <b>%d / %d</b></span>"
+        "<span class='pill'>Екран <b class='%s'>%s</b></span>"
+        "<span class='pill'>Тема <b>%s</b></span>"
+        "<span class='pill'>Асистент <b class='%s'>%s</b></span>"
+        "<span class='pill'>Фізичний mute <b class='%s'>%s</b></span>"
+        "</div><p class='desc'>Світло й відстань — з датчиків панелі. Стан асистента враховує розклад, програмні світчі та фізичний перемикач мікрофона. Зміни налаштувань застосовуються приблизно за 5 секунд без перезапуску.</p></section>"
+        "<section class='card'><h2>Реле панелі</h2>"
+        "<p class='desc'>Два вбудовані реле (KC_CTL1 і KC_CTL2) керуються тут і в Home Assistant як перемикачі «Реле 1» та «Реле 2». Стан зчитується з GPIO.</p>",
         luxs, dists, presence_now ? "on" : "off", presence_now ? "є" : "немає",
         backlight_now, backlight_max, screen_sleeping ? "off" : "on", screen_sleeping ? "сон" : "активний",
-        is_dark ? "темна" : "світла");
-
+        is_dark ? "темна" : "світла",
+        st_cls, st_txt, hw_muted ? "off" : "on", hw_muted ? "увімкнено" : "вимкнено");
+    o = web_relay_row(buf, o, cap, 1);
+    o = web_relay_row(buf, o, cap, 2);
+    o = ap(buf, o, cap, "</section>");
+    o = ap(buf, o, cap, "<h2 style='font-size:13px;color:#8fe3ac;letter-spacing:.6px;text-transform:uppercase;margin:18px 0 10px'>Мережа</h2>");
     /* wifi card */
     wifi_info_t wi;
     wifi_info_get(&wi);
@@ -1981,7 +2176,7 @@ static size_t web_page(char * buf, size_t cap)
     if(wi.rssi) snprintf(sigs, sizeof sigs, "%d dBm", wi.rssi); else snprintf(sigs, sizeof sigs, "—");
     html_escape(wi.ssid, es_ssid, sizeof es_ssid);
     html_escape(wi.ip, es_ip, sizeof es_ip);
-    o = ap(buf, o, cap, "<section class=\"card\"><h2>Wi-Fi</h2><div class=\"wifirow chips\">"
+    o = ap(buf, o, cap, "<section class=\"card\"><h2>Wi-Fi</h2><p class=\"desc\">Поточна мережа, резервне підключення та зміна Wi-Fi. Після зміни панель сама повернеться на попередню мережу, якщо нова не підключиться.</p><div class=\"wifirow chips\">"
         "<span class=\"chip\">Мережа <b>%s</b></span>"
         "<span class=\"chip\">IP <b>%s</b></span>"
         "<span class=\"chip\">Шлюз <b>%s</b></span>"
@@ -2030,7 +2225,6 @@ static size_t web_page(char * buf, size_t cap)
         "<p class=\"warn\">Захист: попередня мережа лишається як резервна з нижчим пріоритетом (wpa_supplicant сам повернеться на неї, якщо нова не підключиться), а якщо панель не отримає IP за ~60–90 с — автоматично відновиться останній робочий конфіг (wpa_0_8.conf.good) і перепідключиться.</p>"
         "<p class=\"sub\" style=\"margin:10px 0 0\"><a href=\"/wifi_scan\">↻ Сканувати мережі</a></p></section>",
         es_ssid[0] ? es_ssid : "");
-
     /* btproxy card */
     {
         btp_cfg_t bc;
@@ -2041,7 +2235,7 @@ static size_t web_page(char * buf, size_t cap)
         html_escape(bc.area, esc_area, sizeof esc_area);
         html_escape(bc.enc, esc_key, sizeof esc_key);
         o = ap(buf, o, cap,
-            "<section class=\"card\"><h2>Bluetooth-проксі для Home Assistant</h2>"
+            "<section class=\"card\"><h2>Bluetooth-проксі для Home Assistant</h2><p class=\"desc\">Вбудований Bluetooth панелі як ESPHome BLE proxy для HA: приймає рекламу BLE-датчиків і передає її в Home Assistant.</p>"
             "<div class=\"chips\"><span class=\"chip\">Стан <b>%s</b></span>"
             "<span class=\"chip\">Порт <b>%d</b></span>"
             "<span class=\"chip\">BLE-скан <b>активний</b></span></div>"
@@ -2064,12 +2258,11 @@ static size_t web_page(char * buf, size_t cap)
             es_ip[0] ? es_ip : "192.168.5.140", bc.port,
             bc.enc[0] ? ", ключ шифрування — як у полі вище" : ", без шифрування");
     }
-
     /* zigbee card (radio flashed with NCP firmware, UART->TCP bridge) */
     {
         bool up = zb_bridge_up();
         o = ap(buf, o, cap,
-            "<section class=\"card\"><h2>Zigbee — координатор (NCP)</h2>"
+            "<section class=\"card\"><h2>Zigbee — координатор (NCP)</h2><p class=\"desc\">Радіо EFR32MG21 перепрошито в EmberZNet NCP; панель віддає його через UART→TCP на порт 6638 для ZHA або Zigbee2MQTT.</p>"
             "<div class=\"chips\"><span class=\"chip\">Радіо <b>EFR32MG21</b></span>"
             "<span class=\"chip\">Прошивка <b>EmberZNet 9.1.2 · EZSP v19</b></span>"
             "<span class=\"chip\">UART→TCP <b>:6638</b></span>"
@@ -2081,105 +2274,168 @@ static size_t web_page(char * buf, size_t cap)
             up ? "працює" : "зупинено", es_ip[0] ? es_ip : "192.168.5.140", es_ip[0] ? es_ip : "192.168.5.140");
     }
 
-    /* voice assistant / schedule + sensor settings (single form) */
+
+    o = ap(buf, o, cap,
+        "<section class='card'><h2>Діагностика</h2><div class='chips'>"
+        "<a class='chip' href='/state'>/state (JSON)</a>"
+        "<a class='chip' href='/api/settings'>/api/settings (JSON)</a>"
+        "<a class='chip' href='/wifi_scan'>Сканувати Wi-Fi</a></div>"
+        "<p class='desc'>Панель: <b>192.168.5.140:8080</b>. Файли: <b>/tuya/data/ui/settings.ini</b> і <b>/tuya/data/ui/entities.ini</b>. Зміни з веб-панелі застосовуються приблизно за 5 секунд.</p></section>"
+        "</div>");
+
+    /* ===== Settings form: Display + Assistant ===== */
+    o = ap(buf, o, cap,
+        "<form method='post' action='/settings'>"
+        "<div class='tabpane' id='display' role='tabpanel'>"
+        "<p class='tabintro'>Налаштування екрана, датчиків, теми, скрінсейвера й фону. Значення зберігаються в <b>settings.ini</b> і застосовуються приблизно за 5 секунд без перезапуску.</p>");
     {
-        char ts[8], te[8];
-        setting_time_text(settings[S_ASSIST_START].val, ts, sizeof ts);
-        setting_time_text(settings[S_ASSIST_END].val, te, sizeof te);
-        int hw_muted = hw_mic_muted();
-        const char * st_txt, * st_cls;
-        if(!settings[S_ASSIST_ON].val) { st_txt = "вимкнено (асистент)"; st_cls = "off"; }
-        else if(hw_muted) { st_txt = "вимкнено (фізичний mute)"; st_cls = "off"; }
-        else if(!settings[S_MIC_ON].val) { st_txt = "вимкнено (мікрофон)"; st_cls = "off"; }
-        else if(!assistant_schedule_active()) { st_txt = "вимкнено (поза розкладом)"; st_cls = "off"; }
-        else { st_txt = "слухає"; st_cls = "on"; }
-        char pid[80], pshow[96];
-        assistant_pipeline_get(pid, sizeof pid);
-        snprintf(pshow, sizeof pshow, "%s", pid[0] ? pid : "за замовчуванням HA");
+        const int g_auto[] = {S_AUTO_BRIGHT, S_BRIGHT_MIN, S_BRIGHT_MAX, S_LUX_BRIGHT_MAX};
+        o = web_section_open(buf, o, cap, "Автояскравість",
+            "Яскравість екрана за датчиком світла: мінімум і максимум підсвітки та рівень lux, за якого досягається максимум.");
+        o = web_setting_fields(buf, o, cap, g_auto, 4);
+        o = web_section_close(buf, o, cap);
+    }
+    {
+        const int g_pres[] = {S_PRES_ON, S_PRES_ACTION, S_PRES_DIM, S_PRES_TIMEOUT, S_PRES_DIST};
+        o = web_section_open(buf, o, cap, "Присутність і сон",
+            "Що робити, коли в кімнаті нікого немає довше таймауту: приглушити або вимкнути екран. Відстань визначається датчиком присутності.");
+        o = web_setting_fields(buf, o, cap, g_pres, 5);
+        o = web_section_close(buf, o, cap);
+    }
+    {
+        const int g_theme[] = {S_LUX_THEME, S_LUX_THRESH};
+        o = web_section_open(buf, o, cap, "Тема",
+            "Автотематика: темна тема вмикається, коли освітленість нижча за поріг. Додатково можна зафіксувати світлу, темну або авто.");
+        o = web_setting_fields(buf, o, cap, g_theme, 2);
         o = ap(buf, o, cap,
-            "<form method=\"post\" action=\"/settings\">"
-            "<section class=\"card\"><h2>Голосовий асистент</h2>"
-            "<div class=\"chips\"><span class=\"chip\">Зараз <b class=\"%s\">%s</b></span>"
-            "<span class=\"chip\">Розклад <b>%s–%s</b> · Київ</span>"
-            "<span class=\"chip\">Pipeline <b>%s</b></span>"
-            "<span class=\"chip\">Фізичний mute <b class=\"%s\">%s</b></span></div>"
-            "<div class=\"grid\">"
-            "<label class=\"check\"><input type=\"checkbox\" name=\"assistant_on\" value=\"1\"%s><span class=\"t\">%s<small>%s</small></span></label>"
-            "<label class=\"check\"><input type=\"checkbox\" name=\"mic_on\" value=\"1\"%s><span class=\"t\">%s<small>%s</small></span></label>"
-            "<label class=\"field\">%s <span class=\"key\">%s</span><input type=\"time\" name=\"%s\" value=\"%s\"><small>%s</small></label>"
-            "<label class=\"field\">%s <span class=\"key\">%s</span><input type=\"time\" name=\"%s\" value=\"%s\"><small>%s</small></label>"
-            "</div></section>",
-            st_cls, st_txt, ts, te, pshow,
-            hw_muted ? "off" : "on", hw_muted ? "увімкнено" : "вимкнено",
-            settings[S_ASSIST_ON].val ? " checked" : "", settings[S_ASSIST_ON].label, settings[S_ASSIST_ON].hint,
-            settings[S_MIC_ON].val ? " checked" : "", settings[S_MIC_ON].label, settings[S_MIC_ON].hint,
-            settings[S_ASSIST_START].label, settings[S_ASSIST_START].key, settings[S_ASSIST_START].key, ts, settings[S_ASSIST_START].hint,
-            settings[S_ASSIST_END].label, settings[S_ASSIST_END].key, settings[S_ASSIST_END].key, te, settings[S_ASSIST_END].hint);
-    }
-    o = ap(buf, o, cap, "<section class=\"card\"><h2>Чутливість і звук</h2><div class=\"grid\">");
-    for(int i = S_WAKE_THRESH; i < S_COUNT; i++) {
-        setting_t * st = &settings[i];
-        o = ap(buf, o, cap, "<label class=\"field\">%s <span class=\"key\">%s · %d–%d</span>"
-            "<input type=\"number\" name=\"%s\" value=\"%d\" min=\"%d\" max=\"%d\" step=\"1\">"
-            "<small>%s</small></label>",
-            st->label, st->key, st->min, st->max,
-            st->key, st->val, st->min, st->max, st->hint);
-    }
-    o = ap(buf, o, cap, "</div></section>"
-        "<section class=\"card\"><h2>Датчики та екран</h2><div class=\"grid\">");
-    for(int i = 0; i < S_ASSIST_ON; i++) {
-        setting_t * st = &settings[i];
-        if(st->kind == 0) {
-            o = ap(buf, o, cap, "<label class=\"check\"><input type=\"checkbox\" name=\"%s\" value=\"1\"%s>"
-                "<span class=\"t\">%s<small>%s</small></span></label>",
-                st->key, st->val ? " checked" : "", st->label, st->hint);
-        } else if(st->kind == 1 || st->kind == 4) {
-            char vs[24], mins[24], maxs[24];
-            setting_format_value(st->val, st->kind, vs, sizeof vs);
-            setting_format_value(st->min, st->kind, mins, sizeof mins);
-            setting_format_value(st->max, st->kind, maxs, sizeof maxs);
-            o = ap(buf, o, cap, "<label class=\"field\">%s <span class=\"key\">%s · %s–%s%s</span>"
-                "<input type=\"number\" name=\"%s\" value=\"%s\" min=\"%s\" max=\"%s\" step=\"%s\">"
-                "<small>%s</small></label>",
-                st->label, st->key, mins, maxs, st->kind == 4 ? " lx" : "",
-                st->key, vs, mins, maxs, st->kind == 4 ? "0.01" : "1", st->hint);
-        } else {
-            o = ap(buf, o, cap, "<label class=\"field\">%s <span class=\"key\">%s</span>"
-                "<select name=\"%s\">"
-                "<option value=\"0\"%s>Приглушити (до «яскравість у сні»)</option>"
-                "<option value=\"1\"%s>Вимкнути підсвітку</option></select>"
-                "<small>%s</small></label>",
-                st->label, st->key, st->key,
-                st->val == 0 ? " selected" : "", st->val == 1 ? " selected" : "", st->hint);
-        }
+            "<label class='field'>Режим теми <span class='key'>theme_mode</span>"
+            "<select name='theme_mode'>"
+            "<option value='auto'%s>Авто (за розкладом і датчиком)</option>"
+            "<option value='light'%s>Світла</option>"
+            "<option value='dark'%s>Темна</option></select>"
+            "<small>Фіксований режим або автоматичний вибір</small></label>",
+            theme_mode == 0 ? " selected" : "", theme_mode == 1 ? " selected" : "", theme_mode == 2 ? " selected" : "");
+        o = web_section_close(buf, o, cap);
     }
     {
+        const int g_ss[] = {S_SCREENSAVER, S_SS_LUX, S_SS_LUX_MIN, S_SS_LUX_MAX, S_SS_BRIGHT_MIN, S_SS_BRIGHT_MAX};
+        o = web_section_open(buf, o, cap, "Скрінсейвер",
+            "Коли екран спить: приглушений фон і годинник по центру. Підсвітка скрінсейвера може залежати від освітленості між нижнім і верхнім порогом.");
+        o = web_setting_fields(buf, o, cap, g_ss, 6);
+        o = web_section_close(buf, o, cap);
+    }
+    {
+        const int g_weather[] = {S_WEATHER};
+        o = web_section_open(buf, o, cap, "Погода на скрінсейвері",
+            "Іконка, температура й опис стану внизу екрана скрінсейвера. Сутність погоди задається нижче і зберігається в entities.ini.");
+        o = web_setting_fields(buf, o, cap, g_weather, 1);
         char esc_we[160];
         html_escape(ENT("weather_entity"), esc_we, sizeof esc_we);
         o = ap(buf, o, cap,
-            "<label class=\"field\">Погода — сутність HA <span class=\"key\">weather_entity</span>"
-            "<input type=\"text\" name=\"weather_entity\" value=\"%s\" placeholder=\"weather.home\" spellcheck=\"false\" autocomplete=\"off\" autocapitalize=\"off\">"
+            "<label class='field'>Погода — сутність HA <span class='key'>weather_entity</span>"
+            "<input type='text' name='weather_entity' value='%s' placeholder='weather.home' spellcheck='false' autocomplete='off' autocapitalize='off'>"
             "<small>сутність типу weather.* для скрінсейвера</small></label>", esc_we);
+        o = web_section_close(buf, o, cap);
     }
-    o = ap(buf, o, cap, "</div><div class=\"actions\"><button type=\"submit\">Зберегти налаштування</button></div></section></form>");
+    {
+        const int g_surf[] = {S_BG_OPA_DARK, S_BG_OPA_LIGHT, S_CARD_OPA_DARK, S_CARD_OPA_LIGHT};
+        o = web_section_open(buf, o, cap, "Фон і прозорість вікон",
+            "Фон — непрозорість фонового зображення. Вікна — прозорість карток, панелей і кнопок на головному екрані, сторінках «Дім», «Світло» та оверлеях. Окремо для темної й світлої теми.");
+        o = web_setting_fields(buf, o, cap, g_surf, 4);
+        o = web_section_close(buf, o, cap);
+    }
+    o = ap(buf, o, cap, "<div class='actions'><button type='submit'>Зберегти налаштування</button></div></div>");
 
-    /* entities grouped by screen section */
-    static char esc[160];
-    o = ap(buf, o, cap, "<form method=\"post\" action=\"/save\">");
-    for(int g = 0; g < 5; g++) {
-        o = ap(buf, o, cap, "<section class=\"card\"><h2>%s</h2><div class=\"grid\">", ENT_GROUP_NAME[g]);
-        for(int i = ENT_GROUP_START[g]; i < ENT_GROUP_START[g + 1]; i++) {
-            html_escape(ents[i].val, esc, sizeof esc);
-            o = ap(buf, o, cap, "<label class=\"field\">%s <span class=\"key\">%s</span>"
-                "<input type=\"text\" name=\"%s\" value=\"%s\" spellcheck=\"false\" autocomplete=\"off\" autocapitalize=\"off\"></label>",
-                ents[i].label, ents[i].key, ents[i].key, esc);
-        }
-        o = ap(buf, o, cap, "</div></section>");
+    o = ap(buf, o, cap,
+        "<div class='tabpane' id='assistant' role='tabpanel'>"
+        "<p class='tabintro'>Локальний голосовий асистент: wake word «Алекса» → Home Assistant Assist → відповідь. Асистент слухає лише коли увімкнені обидва світчі, час у межах розкладу і фізичний перемикач мікрофона не в mute.</p>");
+    {
+        const int g_asst[] = {S_ASSIST_ON, S_MIC_ON, S_ASSIST_START, S_ASSIST_END};
+        o = ap(buf, o, cap,
+            "<section class='card'><h2>Режим і розклад</h2>"
+            "<p class='desc'>Розклад задається за київським часом. Якщо фізичний mute увімкнено, асистент не слухає й не записує звук, навіть коли програмні світчі активні.</p>"
+            "<div class='chips'><span class='chip'>Зараз <b class='%s'>%s</b></span>"
+            "<span class='chip'>Розклад <b>%s–%s</b> · Київ</span>"
+            "<span class='chip'>Pipeline <b>%s</b></span>"
+            "<span class='chip'>Фізичний mute <b class='%s'>%s</b></span></div><div class='grid'>",
+            st_cls, st_txt, ts, te, pshow,
+            hw_muted ? "off" : "on", hw_muted ? "увімкнено" : "вимкнено");
+        o = web_setting_fields(buf, o, cap, g_asst, 4);
+        o = web_section_close(buf, o, cap);
     }
-    o = ap(buf, o, cap, "<div class=\"actions\"><button type=\"submit\">Зберегти сутності</button></div></form>"
-        "<p class=\"foot\">entities.ini · settings.ini — /tuya/data/ui · зміни застосовуються за ~5 с</p>"
-        "<script>document.querySelectorAll('.scanlist .chip').forEach(function(e){e.onclick=function(){document.getElementById('ssid').value=e.getAttribute('data-s');};});</script>"
-        "</div></body></html>");
+    {
+        const int g_audio[] = {S_WAKE_THRESH, S_MIC_GAIN, S_VOLUME};
+        o = web_section_open(buf, o, cap, "Розпізнавання і звук",
+            "Поріг wake word: вище — менше хибних спрацювань, але треба чіткіше казати «Алекса». Чутливість мікрофона — підсилення ADC. Гучність впливає на TTS і звуковий сигнал активації.");
+        o = web_setting_fields(buf, o, cap, g_audio, 3);
+        o = web_section_close(buf, o, cap);
+    }
+    o = ap(buf, o, cap, "<div class='actions'><button type='submit'>Зберегти налаштування</button></div></div></form>");
+
+    /* ===== Entities form: Home + Lights ===== */
+    o = ap(buf, o, cap,
+        "<form method='post' action='/save'>"
+        "<div class='tabpane' id='home' role='tabpanel'>"
+        "<p class='tabintro'>Сутності Home Assistant, з яких дашборд «Дім» бере дані. Зміни зберігаються в <b>entities.ini</b> і застосовуються приблизно за 5 секунд. Технічні групи згорнуті, щоб не заважали.</p>");
+    {
+        static const char * const k_wc[] = {"home_weather", "home_climate", "home_climate_label"};
+        static const char * const k_tv[] = {"home_tv", "home_ha_version", "home_ha_update"};
+        static const char * const k_en[] = {"home_consumption", "home_energy_today"};
+        o = web_section_open(buf, o, cap, "Погода і клімат",
+            "Сутність погоди, сутність клімату та підпис над блоком температур (наприклад «Радіатор»).");
+        o = web_ent_keys(buf, o, cap, k_wc, 3);
+        o = web_section_close(buf, o, cap);
+        o = web_section_open(buf, o, cap, "ТВ і статус Home Assistant",
+            "Сутність телевізора, версія HA та сутність індикатора оновлення HA.");
+        o = web_ent_keys(buf, o, cap, k_tv, 3);
+        o = web_section_close(buf, o, cap);
+        o = web_section_open(buf, o, cap, "Енергія",
+            "Поточна потужність будинку й лічильник енергії за день для карти «Споживання електроенергії».");
+        o = web_ent_keys(buf, o, cap, k_en, 2);
+        o = web_section_close(buf, o, cap);
+    }
+    for(int g = 0; g < 4; g++) {
+        o = ap(buf, o, cap, "<details class='card group'><summary>%s</summary><div class='grid'>", ENT_GROUP_NAME[g]);
+        o = web_ent_fields(buf, o, cap, ENT_GROUP_START[g], ENT_GROUP_START[g + 1]);
+        o = ap(buf, o, cap, "</div></details>");
+    }
+    o = ap(buf, o, cap, "<div class='actions'><button type='submit'>Зберегти сутності</button></div></div>");
+
+    o = ap(buf, o, cap,
+        "<div class='tabpane' id='lights' role='tabpanel'>"
+        "<p class='tabintro'>Світла для домашнього списку та назви карток сторінки «Світло». Назви застосовуються без перезапуску; порожня назва повертає стандартну.</p>"
+        "<section class='card'><h2>Домашній список світла — 12</h2>"
+        "<p class='desc'>Для кожного світила — сутність HA (наприклад <b>light.*</b>) і назва в списку «Дім → Світло».</p>");
+    for(int n = 1; n <= HOUSE_N_LIGHTS; n++) o = web_light_pair(buf, o, cap, n);
+    o = ap(buf, o, cap, "</section>");
+    {
+        static const char * const k_names[] = {
+            "light_corridor_name", "light_corridor_foot_name", "light_outdoor_name",
+            "light_garage_name", "light_saray_1_name", "light_saray_2_name",
+            "light_kukhnia_name", "light_cell_name", "light_work_zone_name"
+        };
+        o = web_section_open(buf, o, cap, "Сторінка «Світло» — назви — 9",
+            "Підписи карток на сторінці «Світло» (Коридор, Кухня, Сарай тощо). Назви зберігаються в <b>entities.ini</b>.");
+        o = web_ent_keys(buf, o, cap, k_names, 9);
+        o = web_section_close(buf, o, cap);
+    }
+    o = ap(buf, o, cap, "<div class='actions'><button type='submit'>Зберегти світло</button></div></div></form>");
+
+    o = ap(buf, o, cap,
+        "<p class='foot'>entities.ini · settings.ini — /tuya/data/ui · зміни застосовуються за ~5 с</p>"
+        "<script>(function(){var tabs=Array.prototype.slice.call(document.querySelectorAll('.tabbtn'));"
+        "var panes=Array.prototype.slice.call(document.querySelectorAll('.tabpane'));var cur='overview';"
+        "function show(id,save){var ok=false;panes.forEach(function(p){if(p.id===id)ok=true;});if(!ok)id='overview';"
+        "tabs.forEach(function(b){var on=b.getAttribute('data-tab')===id;b.classList.toggle('active',on);b.setAttribute('aria-selected',on?'true':'false');});"
+        "panes.forEach(function(p){p.classList.toggle('active',p.id===id);});cur=id;"
+        "if(save){try{localStorage.setItem('tpp05_tab',id);}catch(e){}}"
+        "if(history.replaceState)history.replaceState(null,'','#'+id);}"
+        "tabs.forEach(function(b){b.addEventListener('click',function(){show(b.getAttribute('data-tab'),true);});});"
+        "document.querySelectorAll('form').forEach(function(f){f.addEventListener('submit',function(){try{localStorage.setItem('tpp05_tab',cur);}catch(e){}});});"
+        "var h=(location.hash||'').replace('#','');var s='';try{s=localStorage.getItem('tpp05_tab')||'';}catch(e){}"
+        "show(h||s||'overview',false);"
+        "document.querySelectorAll('.scanlist .chip').forEach(function(e){e.onclick=function(){var s=document.getElementById('ssid');if(s)s.value=e.getAttribute('data-s');};});"
+        "})();</script></div></body></html>");
     return o;
 }
 
@@ -2237,7 +2493,7 @@ static int web_save_settings(const char * body, size_t blen)
     char * copy = (char *)malloc(blen + 1);
     if(!copy) return -1;
     memcpy(copy, body, blen); copy[blen] = 0;
-    int changed = 0, has_went = 0;
+    int changed = 0, has_went = 0, theme_changed = 0;
     char went[96] = "";
     char * q = copy;
     while(q && *q) {
@@ -2253,6 +2509,9 @@ static int web_save_settings(const char * body, size_t blen)
                 char * wv = val; while(*wv == ' ') wv++;
                 size_t wl = strlen(wv); while(wl && wv[wl - 1] == ' ') wv[--wl] = 0;
                 if(wv[0]) { snprintf(went, sizeof went, "%s", wv); has_went = 1; }
+            } else if(strcmp(key, "theme_mode") == 0) {
+                int m = strcmp(val, "light") == 0 ? 1 : (strcmp(val, "dark") == 0 ? 2 : (strcmp(val, "auto") == 0 ? 0 : -1));
+                if(m >= 0) { theme_mode = m; config_set_theme_mode(m); web_theme_mode_dirty = 1; theme_changed = 1; }
             } else {
                 int idx = settings_index(key);
                 if(idx >= 0) {
@@ -2278,7 +2537,7 @@ static int web_save_settings(const char * body, size_t blen)
     }
     free(copy);
     settings_normalize_lux();
-    if(!changed && !ent_changed) return 0;
+    if(!changed && !ent_changed && !theme_changed) return 0;
     FILE * f = fopen(SETTINGS_FILE ".tmp", "w");
     if(!f) return -1;
     settings_write_file(f);
@@ -2653,7 +2912,34 @@ static int web_control(const char * body, size_t blen)
     if(strcmp(action, "theme_auto") == 0) { theme_mode = 0; config_set_theme_mode(0); web_theme_mode_dirty = 1; return 1; }
     if(strcmp(action, "theme_light") == 0) { theme_mode = 1; config_set_theme_mode(1); web_theme_mode_dirty = 1; return 1; }
     if(strcmp(action, "theme_dark") == 0) { theme_mode = 2; config_set_theme_mode(2); web_theme_mode_dirty = 1; return 1; }
+    if(strcmp(action, "relay1_on") == 0)  return relay_write(1, 1) == 0;
+    if(strcmp(action, "relay1_off") == 0) return relay_write(1, 0) == 0;
+    if(strcmp(action, "relay2_on") == 0)  return relay_write(2, 1) == 0;
+    if(strcmp(action, "relay2_off") == 0) return relay_write(2, 0) == 0;
     return 0;
+}
+
+static int web_relay_post(const char * body, size_t blen)
+{
+    char * copy = (char *)malloc(blen + 1);
+    if(!copy) return -1;
+    memcpy(copy, body, blen); copy[blen] = 0;
+    int relay = 0, on = -1;
+    char * q = copy;
+    while(q && *q) {
+        char * amp = strchr(q, '&');
+        if(amp) *amp = 0;
+        char * eq = strchr(q, '=');
+        if(eq) {
+            *eq = 0;
+            if(strcmp(q, "relay") == 0) relay = atoi(eq + 1);
+            else if(strcmp(q, "on") == 0) on = atoi(eq + 1) ? 1 : 0;
+        }
+        q = amp ? amp + 1 : NULL;
+    }
+    free(copy);
+    if((relay != 1 && relay != 2) || on < 0) return -1;
+    return relay_write(relay, on);
 }
 
 static int web_api_settings_json(char * buf, size_t cap)
@@ -2713,7 +2999,7 @@ static void * web_thread(void * arg)
     }
     fprintf(stderr, "web: listening on :8080\n");
     static char req[16384];
-    static char page[49152];
+    static char page[114688];
     for(;;) {
         int c = accept(srv, NULL, NULL);
         if(c < 0) continue;
@@ -2766,10 +3052,11 @@ static void * web_thread(void * arg)
             char js[512];
             int n = snprintf(js, sizeof js,
                 "{\"lux\":%.2f,\"distance_mm\":%d,\"presence\":%d,\"brightness\":%d,\"sleeping\":%d,"
-                "\"dark\":%d,\"theme_mode\":%d,\"ha_fail\":%d,\"wifi\":%d,\"assistant_listen\":%d,\"mic_muted\":%d}\n",
+                "\"dark\":%d,\"theme_mode\":%d,\"ha_fail\":%d,\"wifi\":%d,\"assistant_listen\":%d,\"mic_muted\":%d,"
+                "\"relay1\":%d,\"relay2\":%d}\n",
                 lux_sm, dist_mm, presence_now, backlight_now, screen_sleeping,
                 (int)is_dark, theme_mode, ha_fail, wifi_iface_up() ? 1 : 0,
-                assistant_listen_allowed(), hw_mic_muted());
+                assistant_listen_allowed(), hw_mic_muted(), relay_read(1), relay_read(2));
             web_respond(c, 200, "application/json", js, (size_t)n);
         } else if(strcmp(method, "GET") == 0 && strcmp(path, "/api/settings") == 0) {
             char js[2048];
@@ -2792,6 +3079,9 @@ static void * web_thread(void * arg)
             int ok = web_control(body, blen);
             const char * js = ok ? "{\"ok\":true}\n" : "{\"ok\":false}\n";
             web_respond(c, 200, "application/json", js, strlen(js));
+        } else if(strcmp(method, "POST") == 0 && strcmp(path, "/relay") == 0 && body) {
+            web_relay_post(body, blen);
+            web_redirect(c, "/");
         } else {
             web_respond(c, 404, "text/plain; charset=utf-8", "Not found", 9);
         }
@@ -2866,6 +3156,33 @@ static void theme_btn_cb(lv_event_t * e);
 static void update_pv_chart(void);
 
 /* ---- theme ---- */
+/* window/card surfaces (main card, page cards, overlay cards, back bars) */
+static lv_obj_t * ov_cards[160];
+static int ov_cards_n;
+
+static lv_opa_t pct_to_opa(int pct)
+{
+    if(pct < 0) pct = 0;
+    if(pct > 100) pct = 100;
+    return (lv_opa_t)((pct * 255 + 50) / 100);
+}
+static lv_opa_t window_opa_for(bool dark)
+{
+    int pct = settings[dark ? S_CARD_OPA_DARK : S_CARD_OPA_LIGHT].val;
+    return pct_to_opa(pct);
+}
+static uint32_t card_bg_for(bool dark) { return dark ? COL_CARD_BG_D : COL_CARD_BG_L; }
+
+static void theme_cards(bool dark)
+{
+    uint32_t bg = card_bg_for(dark);
+    lv_opa_t opa = window_opa_for(dark);
+    for(int i = 0; i < ov_cards_n; i++) {
+        if(!ov_cards[i]) continue;
+        lv_obj_set_style_bg_color(ov_cards[i], lv_color_hex(bg), 0);
+        lv_obj_set_style_bg_opa(ov_cards[i], opa, 0);
+    }
+}
 /* overlays (opened by tapping) follow the current theme: light = light background + white cards + black text */
 static void theme_walk(lv_obj_t * root, bool dark)
 {
@@ -2876,11 +3193,18 @@ static void theme_walk(lv_obj_t * root, bool dark)
             lv_color_t tc = lv_obj_get_style_text_color(o, 0);
             if(lv_color_eq(tc, lv_color_hex(COL_WHITE)) || lv_color_eq(tc, lv_color_hex(COL_BLACK)))
                 lv_obj_set_style_text_color(o, lv_color_hex(dark ? COL_WHITE : COL_BLACK), 0);
+        } else if(lv_obj_check_type(o, &lv_switch_class)) {
+            lv_opa_t wopa = window_opa_for(dark);
+            lv_obj_set_style_bg_color(o, lv_color_hex(dark ? 0x3A414B : 0xC7CED6), LV_PART_MAIN);
+            lv_obj_set_style_bg_color(o, lv_color_hex(dark ? 0x4A5260 : 0xE0E0E0), LV_PART_INDICATOR);
+            lv_obj_set_style_bg_opa(o, wopa, LV_PART_MAIN);
+            lv_obj_set_style_bg_opa(o, wopa, LV_PART_INDICATOR);
+            lv_obj_set_style_bg_color(o, lv_color_hex(COL_WHITE), LV_PART_KNOB);
         } else if(lv_obj_check_type(o, &lv_obj_class)) {
             lv_color_t bg = lv_obj_get_style_bg_color(o, 0);
             if(lv_color_eq(bg, lv_color_hex(COL_PILL_BG_D)) || lv_color_eq(bg, lv_color_hex(COL_WHITE))) {
                 lv_obj_set_style_bg_color(o, lv_color_hex(dark ? COL_PILL_BG_D : COL_WHITE), 0);
-                lv_obj_set_style_bg_opa(o, dark ? LV_OPA_COVER : 204, 0);
+                lv_obj_set_style_bg_opa(o, window_opa_for(dark), 0);
             }
             lv_color_t bc = lv_obj_get_style_border_color(o, 0);
             if(lv_color_eq(bc, lv_color_hex(COL_PILL_BRD_D)) || lv_color_eq(bc, lv_color_hex(COL_GRAY_BORDER)))
@@ -2895,24 +3219,13 @@ static void theme_walk(lv_obj_t * root, bool dark)
 static void theme_overlay(lv_obj_t * ov, bool dark)
 {
     if(!ov) return;
-    if(dark) {
-        lv_obj_set_style_bg_color(ov, lv_color_hex(COL_BLACK), 0);
-        lv_obj_set_style_bg_opa(ov, LV_OPA_COVER, 0);
-        if(bg_loaded) {
-            lv_obj_set_style_bg_image_src(ov, &bg_dsc, 0);
-            lv_obj_set_style_bg_image_opa(ov, 110, 0);   /* dimmed main-screen background */
-        } else lv_obj_set_style_bg_image_src(ov, NULL, 0);
-    } else {
-        lv_obj_set_style_bg_color(ov, lv_color_hex(COL_GRAY_LIGHT), 0);
-        lv_obj_set_style_bg_opa(ov, LV_OPA_COVER, 0);
-        if(bg_loaded) {
-            int pct = settings[S_BG_OPA_LIGHT].val;
-            if(pct < 25) pct = 25;
-            if(pct > 100) pct = 100;
-            lv_obj_set_style_bg_image_src(ov, &bg_dsc, 0);
-            lv_obj_set_style_bg_image_opa(ov, (lv_opa_t)((pct * 255 + 50) / 100), 0);
-        } else lv_obj_set_style_bg_image_src(ov, NULL, 0);
-    }
+    lv_obj_set_style_bg_color(ov, lv_color_hex(dark ? COL_BLACK : COL_GRAY_LIGHT), 0);
+    lv_obj_set_style_bg_opa(ov, LV_OPA_COVER, 0);
+    if(bg_loaded) {
+        int pct = settings[dark ? S_BG_OPA_DARK : S_BG_OPA_LIGHT].val;
+        lv_obj_set_style_bg_image_src(ov, &bg_dsc, 0);
+        lv_obj_set_style_bg_image_opa(ov, pct_to_opa(pct), 0);
+    } else lv_obj_set_style_bg_image_src(ov, NULL, 0);
     theme_walk(ov, dark);
 }
 
@@ -2949,18 +3262,19 @@ static void apply_theme(void)
     lv_obj_set_style_text_color(batt_voltage_lbl, lv_color_hex(text_sec), 0);
     lv_obj_set_style_text_color(batt_power_lbl, lv_color_hex(text_sec), 0);
 
+    lv_opa_t win_opa = window_opa_for(dark);
     lv_obj_set_style_bg_color(battery_card, lv_color_hex(card_bg), 0);
-    lv_obj_set_style_bg_opa(battery_card, LV_OPA_50, 0);
+    lv_obj_set_style_bg_opa(battery_card, win_opa, 0);
 
     lv_obj_t *pills[] = {pill_home, pill_pv, pill_batt};
     for (int i = 0; i < 3; i++) {
         lv_obj_set_style_bg_color(pills[i], lv_color_hex(pill_bg), 0);
-        lv_obj_set_style_bg_opa(pills[i], LV_OPA_50, 0);
+        lv_obj_set_style_bg_opa(pills[i], win_opa, 0);
     }
     lv_obj_set_style_bg_color(btn_light, lv_color_hex(pill_bg), 0);
-    lv_obj_set_style_bg_opa(btn_light, LV_OPA_50, 0);
+    lv_obj_set_style_bg_opa(btn_light, win_opa, 0);
     lv_obj_set_style_bg_color(btn_home, lv_color_hex(pill_bg), 0);
-    lv_obj_set_style_bg_opa(btn_home, LV_OPA_50, 0);
+    lv_obj_set_style_bg_opa(btn_home, win_opa, 0);
     lv_obj_set_style_text_color(btn_light_lbl, lv_color_hex(text_primary), 0);
     lv_obj_set_style_text_color(btn_home_lbl, lv_color_hex(text_primary), 0);
 
@@ -2974,6 +3288,7 @@ static void apply_theme(void)
     theme_overlay(light_overlay, dark);
     theme_overlay(house_overlay, dark);
     theme_overlay(home_lights_overlay, dark);
+    theme_cards(dark);
     house_apply_theme(dark);
 }
 
@@ -3593,13 +3908,31 @@ static lv_obj_t * ov_card(lv_obj_t * parent, int x, int y, int w, int h)
     lv_obj_set_pos(c, x, y);
     lv_obj_set_size(c, w, h);
     lv_obj_set_style_radius(c, 20, 0);
-    lv_obj_set_style_bg_color(c, lv_color_hex(COL_PILL_BG_D), 0);
-    lv_obj_set_style_bg_opa(c, LV_OPA_COVER, 0);
+    lv_obj_set_style_bg_color(c, lv_color_hex(card_bg_for(is_dark)), 0);
+    lv_obj_set_style_bg_opa(c, window_opa_for(is_dark), 0);
     lv_obj_set_style_border_width(c, 1, 0);
     lv_obj_set_style_border_color(c, lv_color_hex(COL_PILL_BRD_D), 0);
     lv_obj_set_style_pad_all(c, 0, 0);
     lv_obj_remove_flag(c, LV_OBJ_FLAG_SCROLLABLE);
+    if(ov_cards_n < (int)(sizeof ov_cards / sizeof ov_cards[0])) ov_cards[ov_cards_n++] = c;
     return c;
+}
+
+/* full-width semi-transparent theme back bar shared by every page overlay */
+static lv_obj_t * overlay_back_bar(lv_obj_t * ov, const char * title, lv_obj_t ** lbl_out)
+{
+    lv_obj_t * bar = ov_card(ov, 0, 0, UI_W, 52);
+    lv_obj_set_style_radius(bar, 0, 0);
+    lv_obj_set_style_border_width(bar, 0, 0);
+    lv_obj_set_style_shadow_width(bar, 0, 0);
+    lv_obj_add_flag(bar, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(bar, overlay_back_cb, LV_EVENT_CLICKED, ov);
+    lv_obj_t * ic = mk_label(bar, f_icons_small, COL_WHITE, "\uE5CB");
+    lv_obj_align(ic, LV_ALIGN_LEFT_MID, 16, 0);
+    if(lbl_out) *lbl_out = ic;
+    lv_obj_t * lb = mk_label(bar, f_label, COL_WHITE, title);
+    lv_obj_align(lb, LV_ALIGN_LEFT_MID, 48, 0);
+    return bar;
 }
 
 static lv_obj_t * mk_arc(lv_obj_t * parent, int x, int y, int size, uint32_t color)
@@ -3624,11 +3957,11 @@ static lv_obj_t * overlay_base(lv_obj_t * scr)
     lv_obj_t * ov = lv_obj_create(scr);
     lv_obj_set_pos(ov, 0, 0);
     lv_obj_set_size(ov, 480, 854);
-    lv_obj_set_style_bg_color(ov, lv_color_hex(COL_BLACK), 0);
+    lv_obj_set_style_bg_color(ov, lv_color_hex(is_dark ? COL_BLACK : COL_GRAY_LIGHT), 0);
     lv_obj_set_style_bg_opa(ov, LV_OPA_COVER, 0);
     if(bg_loaded) {
         lv_obj_set_style_bg_image_src(ov, &bg_dsc, 0);
-        lv_obj_set_style_bg_image_opa(ov, 110, 0);
+        lv_obj_set_style_bg_image_opa(ov, pct_to_opa(settings[is_dark ? S_BG_OPA_DARK : S_BG_OPA_LIGHT].val), 0);
     }
     lv_obj_set_style_border_width(ov, 0, 0);
     lv_obj_set_style_pad_all(ov, 0, 0);
@@ -3640,24 +3973,9 @@ static lv_obj_t * overlay_base(lv_obj_t * scr)
 static lv_obj_t * make_overlay(lv_obj_t * scr, const char * title, lv_obj_t ** back_lbl_out, lv_obj_t ** title_lbl_out)
 {
     lv_obj_t * ov = overlay_base(scr);
-
-    lv_obj_t * back = lv_obj_create(ov);
-    lv_obj_set_pos(back, 8, 16);
-    lv_obj_set_size(back, 460, 72);
-    lv_obj_set_style_bg_opa(back, LV_OPA_TRANSP, 0);
-    lv_obj_set_style_border_width(back, 0, 0);
-    lv_obj_set_style_shadow_width(back, 0, 0);
-    lv_obj_set_style_pad_all(back, 0, 0);
-    lv_obj_remove_flag(back, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_add_flag(back, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_add_event_cb(back, overlay_back_cb, LV_EVENT_CLICKED, ov);
-
-    *back_lbl_out = mk_label(back, f_icons, COL_WHITE, "\uE5CB");
-    lv_obj_align(*back_lbl_out, LV_ALIGN_LEFT_MID, 20, 0);
-
-    *title_lbl_out = mk_label(back, f_title, COL_WHITE, title);
-    lv_obj_align(*title_lbl_out, LV_ALIGN_LEFT_MID, 76, 0);
-
+    lv_obj_t * back = overlay_back_bar(ov, title, back_lbl_out);
+    lv_obj_t * title_lbl = lv_obj_get_child(back, 1);
+    if(title_lbl_out) *title_lbl_out = title_lbl;
     return ov;
 }
 
@@ -4074,10 +4392,11 @@ static void house_mode_button_style(int i, bool active)
 {
     if(!h_clim_mode_btn[i]) return;
     static const uint32_t active_col[3] = {0xE07A1F, 0x2F81F7, 0x5A6270};
-    lv_obj_set_style_bg_color(h_clim_mode_btn[i], lv_color_hex(active ? active_col[i] : 0x2A3038), 0);
-    lv_obj_set_style_bg_opa(h_clim_mode_btn[i], active ? 220 : 160, 0);
+    uint32_t bg = active ? active_col[i] : (is_dark ? COL_PILL_BG_D : COL_WHITE);
+    lv_obj_set_style_bg_color(h_clim_mode_btn[i], lv_color_hex(bg), 0);
+    lv_obj_set_style_bg_opa(h_clim_mode_btn[i], active ? 220 : window_opa_for(is_dark), 0);
     if(h_clim_mode_lbl[i])
-        lv_obj_set_style_text_color(h_clim_mode_lbl[i], lv_color_hex(active ? COL_WHITE : 0xC7D0DA), 0);
+        lv_obj_set_style_text_color(h_clim_mode_lbl[i], lv_color_hex(active ? COL_WHITE : (is_dark ? COL_WHITE : COL_BLACK)), 0);
 }
 
 static void ui_update_house(void)
@@ -4302,16 +4621,13 @@ static void house_clim_mode_cb(lv_event_t * e)
 
 static void house_apply_theme(bool dark)
 {
-    for(int i = 0; i < h_home_ncards; i++) {
-        if(h_home_cards[i]) lv_obj_set_style_bg_opa(h_home_cards[i], dark ? 170 : 225, 0);
-    }
     if(h_card_clim) {
         ui_update_house();
         for(int i = 0; i < 3; i++) house_mode_button_style(i, h_clim_mode == i);
         lv_obj_t * btns[2] = {h_clim_btn_minus, h_clim_btn_plus};
         for(int i = 0; i < 2; i++) {
             if(btns[i] && lv_obj_get_child_count(btns[i]) > 0)
-                lv_obj_set_style_text_color(lv_obj_get_child(btns[i], 0), lv_color_hex(COL_WHITE), 0);
+                lv_obj_set_style_text_color(lv_obj_get_child(btns[i], 0), lv_color_hex(dark ? COL_WHITE : COL_BLACK), 0);
         }
     }
     if(h_time_lbl) lv_obj_set_style_text_color(h_time_lbl, lv_color_hex(COL_WHITE), 0);
@@ -4326,8 +4642,8 @@ static lv_obj_t * house_small_btn(lv_obj_t * parent, int x, int y, int w, int h,
     lv_obj_set_style_radius(b, 16, 0);
     lv_obj_set_style_border_width(b, 0, 0);
     lv_obj_set_style_shadow_width(b, 0, 0);
-    lv_obj_set_style_bg_color(b, lv_color_hex(0x2A3038), 0);
-    lv_obj_set_style_bg_opa(b, 180, 0);
+    lv_obj_set_style_bg_color(b, lv_color_hex(is_dark ? COL_PILL_BG_D : COL_WHITE), 0);
+    lv_obj_set_style_bg_opa(b, window_opa_for(is_dark), 0);
     lv_obj_set_style_pad_all(b, 0, 0);
     lv_obj_remove_flag(b, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_flag(b, LV_OBJ_FLAG_CLICKABLE);
@@ -4390,27 +4706,9 @@ static void build_house_pages(lv_obj_t * scr)
     h_date_lbl = mk_label(house_overlay, f_state, COL_WHITE, "");
     lv_obj_align(h_date_lbl, LV_ALIGN_TOP_RIGHT, -12, 108);
 
-    lv_obj_t * hback = lv_obj_create(house_overlay);
-    lv_obj_set_pos(hback, 8, 8);
-    lv_obj_set_size(hback, 464, 52);
-    lv_obj_set_style_radius(hback, 18, 0);
-    lv_obj_set_style_border_width(hback, 0, 0);
-    lv_obj_set_style_shadow_width(hback, 0, 0);
-    lv_obj_set_style_bg_color(hback, lv_color_hex(COL_PILL_BG_D), 0);
-    lv_obj_set_style_bg_opa(hback, 160, 0);
-    lv_obj_set_style_pad_all(hback, 0, 0);
-    lv_obj_set_style_pad_left(hback, 16, 0);
-    lv_obj_set_style_pad_column(hback, 4, 0);
-    lv_obj_set_flex_flow(hback, LV_FLEX_FLOW_ROW);
-    lv_obj_set_flex_align(hback, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_remove_flag(hback, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_add_flag(hback, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_t * hb_icon = mk_label(hback, f_icons_small, COL_WHITE, "\uE5CB");
-    (void)hb_icon;
-    lv_obj_t * hb_txt = mk_label(hback, f_label, COL_WHITE, "Назад");
-    (void)hb_txt;
-    lv_obj_add_event_cb(hback, overlay_back_cb, LV_EVENT_CLICKED, house_overlay);
-    h_home_card(hback);
+    lv_obj_t * hback_lbl = NULL;
+    overlay_back_bar(house_overlay, "Назад", &hback_lbl);
+    (void)hback_lbl;
 
     /* weather card */
     lv_obj_t * cw = ov_card(house_overlay, 8, 146, 464, 152);
