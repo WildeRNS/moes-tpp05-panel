@@ -57,7 +57,7 @@ static lv_obj_t *y_scale_max, *y_scale_mid, *y_scale_zero;
 static lv_obj_t *pv_canvas, *theme_btn, *theme_btn_lbl;
 static lv_obj_t *btn_light, *btn_home, *btn_light_icon, *btn_home_icon, *btn_light_lbl, *btn_home_lbl;
 
-static lv_font_t *f_icons_large, *f_icons_huge, *f_ss_clock, *f_ss_date;
+static lv_font_t *f_icons_large, *f_icons_huge, *f_ss_clock, *f_ss_date, *f_weather_icon, *f_weather_temp;
 
 /* wifi / btproxy helpers (defined later, used by the web page above them) */
 typedef struct { char ssid[64]; char block[768]; } wifi_net_t;
@@ -128,6 +128,17 @@ static const char * const lp_entity[LP_N_LIGHTS] = {
     "light.kukhnia_osnovne",
     "light.kitchen_cell_group",
     "light.kitchen_work_zone_light",
+};
+static const char * const lp_name_key[LP_N_LIGHTS] = {
+    "light_corridor_name",
+    "light_corridor_foot_name",
+    "light_outdoor_name",
+    "light_garage_name",
+    "light_saray_1_name",
+    "light_saray_2_name",
+    "light_kukhnia_name",
+    "light_cell_name",
+    "light_work_zone_name",
 };
 static const char * const lp_pretty[LP_N_LIGHTS] = {
     "Коридор",
@@ -813,6 +824,16 @@ static ent_t ents[] = {
     {"home_light_11_name", "Дім: світло 11 — назва", "Сарай, навіс", ""},
     {"home_light_12_entity", "Дім: світло 12 — сутність", "light.saray_switch_2", ""},
     {"home_light_12_name", "Дім: світло 12 — назва", "Сарай, всередині", ""},
+    /* Сторінка «Світло»: редаговані назви 9 світил */
+    {"light_corridor_name", "Світло: «Коридор» — назва", "Коридор", ""},
+    {"light_corridor_foot_name", "Світло: «Підсвітка коридору» — назва", "Підсвітка коридору", ""},
+    {"light_outdoor_name", "Світло: «Вуличне світло» — назва", "Вуличне світло", ""},
+    {"light_garage_name", "Світло: «Гараж» — назва", "Гараж", ""},
+    {"light_saray_1_name", "Світло: «Сарай 1» — назва", "Сарай 1", ""},
+    {"light_saray_2_name", "Світло: «Сарай 2» — назва", "Сарай 2", ""},
+    {"light_kukhnia_name", "Світло: «Кухня — основне» — назва", "Кухня — основне", ""},
+    {"light_cell_name", "Світло: «Кухня — додаткове» — назва", "Кухня — додаткове", ""},
+    {"light_work_zone_name", "Світло: «Робоча зона» — назва", "Робоча зона", ""},
     /* Скрінсейвер: сутність погоди (поле у формі «Датчики та екран» біля світча «Погода на скрінсейвері») */
     {"weather_entity",   "Погода на скрінсейвері — сутність", "weather.home", ""},
 };
@@ -824,6 +845,12 @@ static ent_t * ent_find(const char * key)
     return NULL;
 }
 static const char * ENT(const char * key) { ent_t * e = ent_find(key); return e ? e->val : ""; }
+static const char * lp_title(int idx)
+{
+    if(idx < 0 || idx >= LP_N_LIGHTS) return "";
+    const char * s = ENT(lp_name_key[idx]);
+    return (s && s[0]) ? s : lp_pretty[idx];
+}
 
 static void ents_load(void)
 {
@@ -891,7 +918,7 @@ static bool ha_fetch_key(const char * key, char * out, size_t n)
 #define SETTINGS_FILE "/tuya/data/ui/settings.ini"
 enum { S_AUTO_BRIGHT, S_BRIGHT_MIN, S_BRIGHT_MAX, S_PRES_ON, S_PRES_ACTION, S_PRES_DIM,
        S_PRES_TIMEOUT, S_PRES_DIST, S_LUX_THEME, S_LUX_THRESH, S_LUX_BRIGHT_MAX, S_BG_OPA_DARK, S_BG_OPA_LIGHT,
-       S_SCREENSAVER, S_SS_LUX, S_SS_LUX_MIN, S_SS_LUX_MAX, S_SS_BRIGHT_MIN, S_WEATHER, S_ASSIST_ON, S_MIC_ON, S_ASSIST_START, S_ASSIST_END,
+       S_SCREENSAVER, S_SS_LUX, S_SS_LUX_MIN, S_SS_LUX_MAX, S_SS_BRIGHT_MIN, S_SS_BRIGHT_MAX, S_WEATHER, S_ASSIST_ON, S_MIC_ON, S_ASSIST_START, S_ASSIST_END,
        S_WAKE_THRESH, S_MIC_GAIN, S_VOLUME, S_COUNT };
 
 typedef struct { const char * key; const char * label; const char * hint; int def, val, min, max, kind; } setting_t;
@@ -912,8 +939,9 @@ static setting_t settings[S_COUNT] = {
     {"screensaver",       "Скрінсейвер", "коли екран спить — притемнений фон + годинник по центру (замість тьмяного дашборда)", 1, 1, 0, 1, 0},
     {"screensaver_lux",   "Скрінсейвер: підсвітка за lux", "підсвітка скрінсейвера залежить від освітленості (між нижнім і верхнім порогом)", 1, 1, 0, 1, 0},
     {"screensaver_lux_min", "Скрінсейвер: нижній поріг, lx", "крок 0.01 lx; на цьому рівні й нижче — мінімальна підсвітка (screensaver_bright_min)", 0, 0, 0, 99999, 4},
-    {"screensaver_lux_max", "Скрінсейвер: верхній поріг, lx", "крок 0.01 lx; на цьому рівні й вище — presence_dim", 10000, 10000, 1, 100000, 4},
-    {"screensaver_bright_min", "Скрінсейвер: мін. яскравість", "нижня межа підсвітки скрінсейвера при темряві (верх — «Яскравість у сні»)", 10, 10, 0, 128, 1},
+    {"screensaver_lux_max", "Скрінсейвер: верхній поріг, lx", "крок 0.01 lx; на цьому рівні й вище — screensaver_bright_max", 1000, 1000, 1, 100000, 4},
+    {"screensaver_bright_min", "Скрінсейвер: мін. яскравість", "нижня межа підсвітки скрінсейвера при темряві (0–255)", 10, 10, 0, 255, 1},
+    {"screensaver_bright_max", "Скрінсейвер: макс. яскравість", "верхня межа підсвітки скрінсейвера при світлі (0–255)", 96, 96, 0, 255, 1},
     {"weather_on",        "Погода на скрінсейвері", "іконка, температура й опис стану внизу екрана",    1, 1, 0, 1, 0},
     {"assistant_on",      "Голосовий асистент", "слухати wake word («Алекса») і відповідати на команди", 1, 1, 0, 1, 0},
     {"mic_on",            "Мікрофон", "фізичний запис із мікрофона; без нього асистент не слухає",    1, 1, 0, 1, 0},
@@ -1031,6 +1059,8 @@ static void settings_normalize_lux(void)
         else
             settings[S_SS_LUX_MIN].val = settings[S_SS_LUX_MAX].val - 1;
     }
+    if(settings[S_SS_BRIGHT_MAX].val < settings[S_SS_BRIGHT_MIN].val)
+        settings[S_SS_BRIGHT_MAX].val = settings[S_SS_BRIGHT_MIN].val;
 }
 
 static void settings_apply_audio(void)
@@ -1872,8 +1902,8 @@ static size_t ap(char * buf, size_t o, size_t cap, const char * fmt, ...)
     return o + (size_t)n;
 }
 
-/* group boundaries inside ents[] (main / BMS / Електрика / Інвертор / Дім); weather_entity (73) is edited in settings */
-static const int ENT_GROUP_START[6] = {0, 12, 20, 30, 41, 73};
+/* group boundaries inside ents[] (main / BMS / Електрика / Інвертор / Дім); weather_entity (82) is edited in settings */
+static const int ENT_GROUP_START[6] = {0, 12, 20, 30, 41, 82};
 static const char * ENT_GROUP_NAME[5] = {"Головний екран", "BMS", "Електрика", "Інвертор", "Дім"};
 
 static const char WEB_CSS[] =
@@ -3433,6 +3463,10 @@ static void ui_update_light(void)
     if(!light_overlay) return;
     for(int i = 0; i < LP_N_LIGHTS; i++) {
         if(!lp_card[i]) continue;
+        if(lp_name_lbl[i]) {
+            const char * nm = lp_title(i);
+            if(strcmp(lv_label_get_text(lp_name_lbl[i]), nm) != 0) lv_label_set_text(lp_name_lbl[i], nm);
+        }
         int on = (lp_on[i] == 1);
         int unknown = (lp_on[i] < 0);
         if(lp_icon[i]) lv_obj_set_style_text_color(lp_icon[i], lv_color_hex(on ? COL_ORANGE : COL_GRAY_TEXT), 0);
@@ -4273,6 +4307,8 @@ static void house_apply_theme(bool dark)
                 lv_obj_set_style_text_color(lv_obj_get_child(btns[i], 0), lv_color_hex(COL_WHITE), 0);
         }
     }
+    if(h_time_lbl) lv_obj_set_style_text_color(h_time_lbl, lv_color_hex(COL_WHITE), 0);
+    if(h_date_lbl) lv_obj_set_style_text_color(h_date_lbl, lv_color_hex(COL_WHITE), 0);
 }
 
 static lv_obj_t * house_small_btn(lv_obj_t * parent, int x, int y, int w, int h, const char * text, lv_event_cb_t cb, void * ud)
@@ -4325,7 +4361,7 @@ static void build_house_pages(lv_obj_t * scr)
     home_logo_dsc.data = home_logo_map;
     lv_obj_t * hlogo = lv_image_create(house_overlay);
     lv_image_set_src(hlogo, &home_logo_dsc);
-    lv_obj_set_pos(hlogo, 10, 75);
+    lv_obj_set_pos(hlogo, 11, 69);
 
     lv_obj_t * hrow = house_row_box(house_overlay, 84, 70, 264, 24);
     lv_obj_set_style_pad_column(hrow, 5, 0);
@@ -4372,13 +4408,13 @@ static void build_house_pages(lv_obj_t * scr)
     /* weather card */
     lv_obj_t * cw = ov_card(house_overlay, 8, 146, 464, 152);
     h_home_card(cw);
-    h_weather_icon = mk_label(cw, f_icons_large, COL_WHITE, "\uE2BD");
+    h_weather_icon = mk_label(cw, f_weather_icon, COL_WHITE, "\uE2BD");
     lv_obj_align(h_weather_icon, LV_ALIGN_LEFT_MID, 14, -14);
-    h_weather_temp = mk_label(cw, f_value, COL_WHITE, "--");
-    lv_obj_align(h_weather_temp, LV_ALIGN_LEFT_MID, 72, -14);
-    h_weather_cond = mk_label(cw, f_state, COL_GRAY_TEXT, "");
-    lv_obj_align(h_weather_cond, LV_ALIGN_LEFT_MID, 14, 24);
-    lv_obj_set_width(h_weather_cond, 266);
+    h_weather_temp = mk_label(cw, f_weather_temp, COL_WHITE, "--");
+    lv_obj_align(h_weather_temp, LV_ALIGN_LEFT_MID, 104, -12);
+    h_weather_cond = mk_label(cw, f_label, COL_GRAY_TEXT, "");
+    lv_obj_align(h_weather_cond, LV_ALIGN_LEFT_MID, 16, 44);
+    lv_obj_set_width(h_weather_cond, 264);
     lv_label_set_long_mode(h_weather_cond, LV_LABEL_LONG_DOT);
     h_fc_title = mk_label(cw, f_state, COL_GRAY_TEXT, "Прогноз на 3 дні");
     lv_obj_set_width(h_fc_title, 164);
@@ -4435,12 +4471,12 @@ static void build_house_pages(lv_obj_t * scr)
     lv_label_set_long_mode(h_clim_rad_lbl, LV_LABEL_LONG_DOT);
 
     h_clim_cur_lbl = mk_label(h_card_clim, f_value_big, COL_WHITE, "--°C");
-    lv_obj_set_pos(h_clim_cur_lbl, 16, 28);
+    lv_obj_set_pos(h_clim_cur_lbl, 16, 36);
 
     h_clim_target_lbl = mk_label(h_card_clim, f_small_mode, COL_WHITE, "Цільова: --°C");
-    lv_obj_set_pos(h_clim_target_lbl, 16, 78);
-    h_clim_btn_minus = house_small_btn(h_card_clim, 212, 74, 38, 36, "−", house_clim_step_cb, (void *)(intptr_t)-1);
-    h_clim_btn_plus  = house_small_btn(h_card_clim, 256, 74, 38, 36, "+", house_clim_step_cb, (void *)(intptr_t)1);
+    lv_obj_set_pos(h_clim_target_lbl, 16, 86);
+    h_clim_btn_minus = house_small_btn(h_card_clim, 212, 82, 38, 36, "−", house_clim_step_cb, (void *)(intptr_t)-1);
+    h_clim_btn_plus  = house_small_btn(h_card_clim, 256, 82, 38, 36, "+", house_clim_step_cb, (void *)(intptr_t)1);
 
     h_clim_icon = mk_label(h_card_clim, f_icons_large, COL_GRAY_TEXT, "\uE8AC");
     lv_obj_set_pos(h_clim_icon, 400, 18);
@@ -4562,7 +4598,7 @@ static lv_obj_t * lp_dim_card(lv_obj_t * parent, int x, int y, int w, int h, int
     lp_card[idx] = card;
     lp_icon[idx] = mk_label(card, f_icons, COL_GRAY_TEXT, "\uE0F0");
     lv_obj_set_pos(lp_icon[idx], 14, 14);
-    lp_name_lbl[idx] = mk_label(card, f_label, COL_WHITE, lp_pretty[idx]);
+    lp_name_lbl[idx] = mk_label(card, f_label, COL_WHITE, lp_title(idx));
     lv_obj_set_pos(lp_name_lbl[idx], 60, 8);
     lv_obj_set_width(lp_name_lbl[idx], w - 60 - 90);
     lv_label_set_long_mode(lp_name_lbl[idx], LV_LABEL_LONG_DOT);
@@ -4599,7 +4635,7 @@ static lv_obj_t * lp_switch_card(lv_obj_t * parent, int x, int y, int w, int h, 
     lp_icon[idx] = mk_label(card, f_icons, COL_GRAY_TEXT, "\uE0F0");
     if(full) {
         lv_obj_set_pos(lp_icon[idx], 14, 22);
-        lp_name_lbl[idx] = mk_label(card, f_label, COL_WHITE, lp_pretty[idx]);
+        lp_name_lbl[idx] = mk_label(card, f_label, COL_WHITE, lp_title(idx));
         lv_obj_set_pos(lp_name_lbl[idx], 62, 12);
         lv_obj_set_width(lp_name_lbl[idx], w - 62 - 90);
         lp_status[idx] = mk_label(card, f_state, COL_GRAY_TEXT, "…");
@@ -4607,7 +4643,7 @@ static lv_obj_t * lp_switch_card(lv_obj_t * parent, int x, int y, int w, int h, 
         lp_sw[idx] = home_switch_create(card, w - 64, (h - 28) / 2, light_sw_cb, (void *)(intptr_t)idx);
     } else {
         lv_obj_set_pos(lp_icon[idx], 12, 12);
-        lp_name_lbl[idx] = mk_label(card, f_state, COL_WHITE, lp_pretty[idx]);
+        lp_name_lbl[idx] = mk_label(card, f_state, COL_WHITE, lp_title(idx));
         lv_obj_set_pos(lp_name_lbl[idx], 54, 8);
         lv_obj_set_size(lp_name_lbl[idx], w - 54 - 14, 42);
         lv_label_set_long_mode(lp_name_lbl[idx], LV_LABEL_LONG_DOT);
@@ -5275,11 +5311,15 @@ static int auto_brightness_target(void)
 static int screensaver_target(void)
 {
     int dim = settings[S_PRES_DIM].val;
-    if(dim <= 0) return 0;
+    if(dim < 0) dim = 0;
+    if(dim > 255) dim = 255;
     if(!settings[S_SS_LUX].val || lux_sm < 0) return dim;
     int bmin = settings[S_SS_BRIGHT_MIN].val;
+    int bmax = settings[S_SS_BRIGHT_MAX].val;
     if(bmin < 0) bmin = 0;
-    if(bmin > dim) bmin = dim;
+    if(bmin > 255) bmin = 255;
+    if(bmax < bmin) bmax = bmin;
+    if(bmax > 255) bmax = 255;
     float lo = (float)settings[S_SS_LUX_MIN].val / 100.0f;
     float hi = (float)settings[S_SS_LUX_MAX].val / 100.0f;
     if(hi <= lo) hi = lo + 0.01f;
@@ -5289,9 +5329,9 @@ static int screensaver_target(void)
         : (lux_sm >= hi ? 1.0f : 0.0f);
     if(f < 0) f = 0;
     if(f > 1) f = 1;
-    int v = bmin + (int)((float)(dim - bmin) * f + 0.5f);
+    int v = bmin + (int)((float)(bmax - bmin) * f + 0.5f);
     if(v < bmin) v = bmin;
-    if(v > dim) v = dim;
+    if(v > bmax) v = bmax;
     return v;
 }
 
@@ -5453,6 +5493,8 @@ int main(int argc, char ** argv)
     f_batt_dir   = load_font("MaterialSymbolsOutlined.ttf", 76, 8);
     f_icons_large = load_font("MaterialSymbolsOutlined.ttf", 48, 48);
     f_icons_huge  = load_font("MaterialSymbolsOutlined.ttf", 80, 8);
+    f_weather_icon = load_font("MaterialSymbolsOutlined.ttf", 76, 32);
+    f_weather_temp = load_font("Inter-SemiBold.ttf", 46, 64);
     f_ss_clock    = load_font("Inter-SemiBold.ttf", 128, 16);
     f_ss_date     = load_font("Inter-Medium.ttf", 30, 128);
     f_assist_status = load_font("Inter-SemiBold.ttf", 40, 64);
@@ -5465,6 +5507,8 @@ int main(int argc, char ** argv)
     if(!f_batt_dir) f_batt_dir = f_icons;
     if(!f_icons_large) f_icons_large = f_icons;
     if(!f_icons_huge) f_icons_huge = f_icons_large;
+    if(!f_weather_icon) f_weather_icon = f_icons_huge;
+    if(!f_weather_temp) f_weather_temp = f_value_big;
     if(!f_ss_clock) f_ss_clock = f_pct;
     if(!f_ss_date) f_ss_date = f_small;
     if(!f_assist_status) f_assist_status = f_title;
