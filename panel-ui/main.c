@@ -21,6 +21,8 @@
 #include <sys/stat.h>
 #include <net/if.h>
 #include <sys/ioctl.h>
+#include <fcntl.h>
+#include <linux/input.h>
 #include <arpa/inet.h>
 
 /* ---- palette (from yaml) ---- */
@@ -75,6 +77,7 @@ static lv_obj_t *battery_overlay, *home_power_overlay, *inverter_overlay;
 static lv_obj_t *ss_ov, *ss_clock, *ss_date;   /* screensaver: dimmed bg + big clock + date */
 static lv_obj_t *ss_mic_icon;
 static int mic_icon_mode = -1;
+static int hw_mic_muted(void);
 /* voice assistant overlay */
 static lv_font_t *f_assist_status, *f_assist_sub;
 static lv_obj_t *assist_ov, *assist_halo1, *assist_halo2, *assist_halo3;
@@ -2083,8 +2086,10 @@ static size_t web_page(char * buf, size_t cap)
         char ts[8], te[8];
         setting_time_text(settings[S_ASSIST_START].val, ts, sizeof ts);
         setting_time_text(settings[S_ASSIST_END].val, te, sizeof te);
+        int hw_muted = hw_mic_muted();
         const char * st_txt, * st_cls;
         if(!settings[S_ASSIST_ON].val) { st_txt = "вимкнено (асистент)"; st_cls = "off"; }
+        else if(hw_muted) { st_txt = "вимкнено (фізичний mute)"; st_cls = "off"; }
         else if(!settings[S_MIC_ON].val) { st_txt = "вимкнено (мікрофон)"; st_cls = "off"; }
         else if(!assistant_schedule_active()) { st_txt = "вимкнено (поза розкладом)"; st_cls = "off"; }
         else { st_txt = "слухає"; st_cls = "on"; }
@@ -2096,7 +2101,8 @@ static size_t web_page(char * buf, size_t cap)
             "<section class=\"card\"><h2>Голосовий асистент</h2>"
             "<div class=\"chips\"><span class=\"chip\">Зараз <b class=\"%s\">%s</b></span>"
             "<span class=\"chip\">Розклад <b>%s–%s</b> · Київ</span>"
-            "<span class=\"chip\">Pipeline <b>%s</b></span></div>"
+            "<span class=\"chip\">Pipeline <b>%s</b></span>"
+            "<span class=\"chip\">Фізичний mute <b class=\"%s\">%s</b></span></div>"
             "<div class=\"grid\">"
             "<label class=\"check\"><input type=\"checkbox\" name=\"assistant_on\" value=\"1\"%s><span class=\"t\">%s<small>%s</small></span></label>"
             "<label class=\"check\"><input type=\"checkbox\" name=\"mic_on\" value=\"1\"%s><span class=\"t\">%s<small>%s</small></span></label>"
@@ -2104,6 +2110,7 @@ static size_t web_page(char * buf, size_t cap)
             "<label class=\"field\">%s <span class=\"key\">%s</span><input type=\"time\" name=\"%s\" value=\"%s\"><small>%s</small></label>"
             "</div></section>",
             st_cls, st_txt, ts, te, pshow,
+            hw_muted ? "off" : "on", hw_muted ? "увімкнено" : "вимкнено",
             settings[S_ASSIST_ON].val ? " checked" : "", settings[S_ASSIST_ON].label, settings[S_ASSIST_ON].hint,
             settings[S_MIC_ON].val ? " checked" : "", settings[S_MIC_ON].label, settings[S_MIC_ON].hint,
             settings[S_ASSIST_START].label, settings[S_ASSIST_START].key, settings[S_ASSIST_START].key, ts, settings[S_ASSIST_START].hint,
@@ -2759,10 +2766,10 @@ static void * web_thread(void * arg)
             char js[512];
             int n = snprintf(js, sizeof js,
                 "{\"lux\":%.2f,\"distance_mm\":%d,\"presence\":%d,\"brightness\":%d,\"sleeping\":%d,"
-                "\"dark\":%d,\"theme_mode\":%d,\"ha_fail\":%d,\"wifi\":%d,\"assistant_listen\":%d}\n",
+                "\"dark\":%d,\"theme_mode\":%d,\"ha_fail\":%d,\"wifi\":%d,\"assistant_listen\":%d,\"mic_muted\":%d}\n",
                 lux_sm, dist_mm, presence_now, backlight_now, screen_sleeping,
                 (int)is_dark, theme_mode, ha_fail, wifi_iface_up() ? 1 : 0,
-                assistant_listen_allowed());
+                assistant_listen_allowed(), hw_mic_muted());
             web_respond(c, 200, "application/json", js, (size_t)n);
         } else if(strcmp(method, "GET") == 0 && strcmp(path, "/api/settings") == 0) {
             char js[2048];
@@ -3115,7 +3122,7 @@ int assistant_schedule_active(void)
 
 int assistant_mic_enabled(void)
 {
-    return settings[S_ASSIST_ON].val && settings[S_MIC_ON].val;
+    return settings[S_ASSIST_ON].val && settings[S_MIC_ON].val && !hw_mic_muted();
 }
 
 int assistant_listen_allowed(void)
@@ -4927,9 +4934,34 @@ static void build_overlays(lv_obj_t * scr)
     lv_timer_pause(close_home_lights_timer);
 }
 
+static int hw_mic_fd = -1;
+static int hw_mic_prev = -1;
+
+/* physical mute switch: gpio-keys event1, SW_MUTE_DEVICE (bit 14 of EVIOCGSW) */
+static int hw_mic_read(int * out)
+{
+    if(hw_mic_fd < 0) hw_mic_fd = open("/dev/input/event1", O_RDONLY | O_NONBLOCK);
+    if(hw_mic_fd < 0) return -1;
+    unsigned long sw = 0;
+    if(ioctl(hw_mic_fd, EVIOCGSW(sizeof(sw)), &sw) < 0) return -1;
+    *out = (sw & (1UL << SW_MUTE_DEVICE)) ? 1 : 0;
+    return 0;
+}
+static int hw_mic_muted(void)
+{
+    int m = 0;
+    return hw_mic_read(&m) == 0 ? m : 0;
+}
+static void hw_mic_init(void)
+{
+    int m = 0;
+    if(hw_mic_read(&m) == 0) hw_mic_prev = m;
+}
+
 static void mic_icon_update(void)
 {
-    int mic_on = settings[S_MIC_ON].val ? 1 : 0;
+    int hw_muted = hw_mic_muted();
+    int mic_on = (settings[S_MIC_ON].val && !hw_muted) ? 1 : 0;
     int assist_on = settings[S_ASSIST_ON].val ? 1 : 0;
     int mode = !mic_on ? 0 : (assist_on ? 1 : 2);
     if(mode == mic_icon_mode && lbl_mic_icon) return;
@@ -5367,6 +5399,15 @@ static void sensor_timer_cb(lv_timer_t * t)
     }
     int wake_req = web_wake_req;
     if(wake_req) { web_wake_req = 0; last_activity = lv_tick_get(); }
+    {
+        int hw_m = hw_mic_muted();
+        if(hw_mic_prev < 0) hw_mic_prev = hw_m;
+        else if(hw_m != hw_mic_prev) {
+            hw_mic_prev = hw_m;
+            fprintf(stderr, "hw mic: %s\n", hw_m ? "muted" : "unmuted");
+            mic_toggle_sound(!hw_m);
+        }
+    }
     mic_icon_update();
     /* wifi indicator (blue = connected, grey = not) */
     int wup = wifi_iface_up() ? 1 : 0;
@@ -5552,6 +5593,7 @@ int main(int argc, char ** argv)
     lv_timer_create(assist_ui_timer_cb, 40, NULL);
     theme_check_time();
     theme_write_state();
+    hw_mic_init();
     { pthread_t wt; if(pthread_create(&wt, NULL, web_thread, NULL) == 0) pthread_detach(wt); }
     if(ha_enabled) assistant_start(ha_host, ha_port, ha_token, wake_host, wake_port);
 

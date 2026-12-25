@@ -57,6 +57,12 @@ BINARY_SENSORS: tuple[Tpp05BinarySensorDescription, ...] = (
         device_class=BinarySensorDeviceClass.PROBLEM,
         value_fn=_flag("ha_fail"),
     ),
+    Tpp05BinarySensorDescription(
+        key="mic_muted",
+        name="Фізичний mute мікрофона",
+        icon="mdi:microphone-off",
+        value_fn=_flag("mic_muted"),
+    ),
 )
 
 

@@ -105,14 +105,19 @@ Home Assistant (REST API), керується з браузера, викори�
     пульсуючі кільця й хвиля; автозакриття; стани IDLE/LISTENING/THINKING/SPEAKING/ERROR;
   * керування: `assistant_on` (світч асистента), `mic_on` (світч мікрофона), розклад
     `assist_start`–`assist_end` (типово 08:00–21:00 за Києвом); асистент слухає лише коли обидва
-    світчі увімкнені й час у вікні; `GET /state.assistant_listen`;
+    світчі увімкнені й час у вікні; `GET /state.assistant_listen`, `GET /state.mic_muted`;
   * чутливість і звук: `wake_threshold` (50–95 %, типово 70 — поріг середнього скору wake-детектора),
     `mic_gain` (0–100 %, типово 70 — підсилення `ADC ALC Group 2` мікрофона панелі) і `volume`
     (0–100 %, типово 100 — гучність TTS через `gst-play --volume` і чімбла; 0 — повний мут);
   * **фізичний mute**: верхня кнопка біля датчиків перемикає апаратне глушіння мікрофона
-    (GPIO17 active-low, червоний LED) — якщо LED світиться, асистент чує лише шум;
+    (GPIO17 active-low, червоний LED) — якщо LED світиться, асистент чує лише шум; застосунок
+    опитує `SW_MUTE_DEVICE` (gpio-keys `event1`, `EVIOCGSW`, біт 14) кожні 500 мс: іконка стає
+    червоною `mic_off` на головному екрані та скрінсейвері, `/state.assistant_listen=0`,
+    `arecord`/wake зупиняються; перемикання супроводжується коротким двобарвним сигналом
+    (висхідний — unmute, низхідний — mute) і логом `hw mic: muted|unmuted`;
   * іконка в шапці/скрінсейвері: синя `mic` — асистент і мікрофон увімкнені, сіра — вимкнений
-    асистент, червона перекреслена `mic_off` — вимкнений мікрофон;
+    асистент, червона перекреслена `mic_off` — вимкнений мікрофон (програмно або фізичним
+    перемикачем);
   * лог: `wake: detect avg=… peak=… cut=…%` (поточний `wake_threshold`),
     `assistant: wake word detected`, `heard: …`, `answer: …`.
 * **Плавна яскравість**: усі зміни підсвітки (пробудження за presence/дотиком, автояскравість
@@ -135,14 +140,15 @@ Home Assistant (REST API), керується з браузера, викори�
   * **Bluetooth-проксі**: увімк./вимк., назва/зона/порт/ключ шифрування/mDNS/`avoid_wifi` → перезапуск;
   * **Zigbee**: статус моста, підказки, перезапуск моста;
   * **голосовий асистент**: світчі `assistant_on`/`mic_on` і розклад `assist_start`/`assist_end`
-    (Київ, `HH:MM`) у формі «Голосовий асистент»; поточний стан («слухає» / «вимкнено…») і
-    обраний pipeline (id або «за замовчуванням HA») у чипах;
+    (Київ, `HH:MM`) у формі «Голосовий асистент»; поточний стан («слухає» / «вимкнено…»),
+    фізичний mute (`Фізичний mute: увімкнено/вимкнено`) і обраний pipeline (id або «за
+    замовчуванням HA») у чипах;
   * **чутливість і звук**: `wake_threshold` (поріг wake word, 50–95 %), `mic_gain` (підсилення
     мікрофона, 0–100 %) і `volume` (гучність асистента, 0–100 %) у картці «Чутливість і звук»;
     застосовується за ~5 с (поріг — одразу в детекторі, підсилення — `amixer`, гучність — при
     наступному TTS/чімблі);
   * `GET /state` — JSON із показників датчиків/екрана (для сенсорів HA через REST); містить
-    `assistant_listen`;
+    `assistant_listen` і `mic_muted` (1 — фізичний перемикач мікрофона в mute);
   * для HA-інтеграції: `GET /api/settings` (усі налаштування), `POST /api/settings`
     (form-urlencoded, часткове оновлення), `POST /control` (`action=wake|theme_toggle|…`) і
     `GET`/`POST /api/assist_pipeline` (`pipeline=<id>` або порожньо — preferred HA).
@@ -303,7 +309,7 @@ ToF — `in_distance_raw` (scale 1, мм). `bg_opa_dark`, `bg_opa_light` — н�
 вимкнений `screensaver_lux` або немає lux — фіксований `presence_dim`.
 `weather_on` — 1/0: показувати блок погоди внизу скрінсейвера.
 Пробудження по дотику не «продавлює» кнопку
-(`lv_indev_wait_release`). `GET /state` → `{"lux":…,"distance_mm":…,"presence":0|1,"brightness":…,"sleeping":…,"dark":…,"theme_mode":…,"ha_fail":…,"assistant_listen":0|1}` —
+(`lv_indev_wait_release`). `GET /state` → `{"lux":…,"distance_mm":…,"presence":0|1,"brightness":…,"sleeping":…,"dark":…,"theme_mode":…,"ha_fail":…,"assistant_listen":0|1,"mic_muted":0|1}` —
 можна вішати як HA REST-сенсори; кастомна інтеграція `tpp05_panel` робить це автоматично (див. нижче).
 
 ## Home Assistant інтеграція (`tpp05_panel`)
@@ -341,7 +347,7 @@ cp -r ha/custom_components/tpp05_panel /config/custom_components/
 | Платформа | Сутності |
 |---|---|
 | `sensor` | `lux` (Освітленість), `distance_mm` (Відстань), `brightness` (Яскравість екрана) |
-| `binary_sensor` | `presence` (Присутність), `sleeping` (Екран спить), `dark` (Темна тема), `wifi` (Wi-Fi), `ha_fail` (Помилка зв'язку з HA) |
+| `binary_sensor` | `presence` (Присутність), `sleeping` (Екран спить), `dark` (Темна тема), `wifi` (Wi-Fi), `ha_fail` (Помилка зв'язку з HA), `mic_muted` (Фізичний mute мікрофона) |
 | `switch` | `auto_brightness`, `presence_on`, `lux_theme`, `screensaver`, `screensaver_lux` (Підсвітка скрінсейвера за lux), `weather_on`, `assistant_on` (Голосовий асистент), `mic_on` (Мікрофон) |
 | `number` | `bright_min`, `bright_max`, `presence_dim`, `presence_timeout`, `presence_dist`, `lux_theme_thresh` (lx, 0.01–1000, крок 0.01), `lux_bright_max` (lx, 0.10–1000, крок 0.01, типово 100.00), `screensaver_lux_min` (lx, 0.00–999.99, крок 0.01, типово 0.00), `screensaver_lux_max` (lx, 0.01–1000, крок 0.01, типово 10.00), `screensaver_bright_min` (0–255, типово 10), `screensaver_bright_max` (0–255, типово 96), `bg_opa_dark`, `bg_opa_light`, `volume` (Гучність асистента, 0–100 %) |
 | `select` | `theme_mode` (`auto`/`light`/`dark`), `presence_action` (Приглушити / Вимкнути підсвітку), `pipeline` (Мовний асистент — вибір pipeline HA; `preferred` або назва pipeline) |
