@@ -923,7 +923,7 @@ enum { S_AUTO_BRIGHT, S_BRIGHT_MIN, S_BRIGHT_MAX, S_PRES_ON, S_PRES_ACTION, S_PR
        S_PRES_TIMEOUT, S_PRES_DIST, S_LUX_THEME, S_LUX_THRESH, S_LUX_BRIGHT_MAX, S_BG_OPA_DARK, S_BG_OPA_LIGHT,
        S_CARD_OPA_DARK, S_CARD_OPA_LIGHT,
        S_SCREENSAVER, S_SS_LUX, S_SS_LUX_MIN, S_SS_LUX_MAX, S_SS_BRIGHT_MIN, S_SS_BRIGHT_MAX, S_WEATHER, S_ASSIST_ON, S_MIC_ON, S_ASSIST_START, S_ASSIST_END,
-       S_WAKE_THRESH, S_MIC_GAIN, S_VOLUME, S_COUNT };
+       S_WAKE_THRESH, S_MIC_GAIN, S_VOLUME, S_OVERLAY_RETURN_SEC, S_OVERLAY_HOLD_DIST, S_COUNT };
 
 typedef struct { const char * key; const char * label; const char * hint; int def, val, min, max, kind; } setting_t;
 static setting_t settings[S_COUNT] = {
@@ -956,6 +956,8 @@ static setting_t settings[S_COUNT] = {
     {"wake_threshold",    "Поріг wake word, %", "середній скор детектора; вище — менше хибних спрацювань (50–95)", 70, 70, 50, 95, 1},
     {"mic_gain",          "Чутливість мікрофона, %", "підсилення ADC (0–100); менше — тихіше й менше шуму", 70, 70, 0, 100, 1},
     {"volume",            "Гучність асистента, %", "TTS і звук активації (0–100)",                   100, 100, 0, 100, 1},
+    {"overlay_return_sec", "Час повернення вікна, с", "скільки секунд показувати вікно; 0 — не повертати автоматично", 30, 30, 0, 3600, 1},
+    {"overlay_hold_dist_mm", "Не повертати, якщо відстань ≤, мм", "0 — вимкнено; поки датчик присутності бачить людину ближче порогу, вікно не закривається", 0, 0, 0, 4000, 1},
 };
 
 /* kind 3 settings are minutes-since-midnight, shown/edited as HH:MM; kind 4 are centilux (val = lx * 100) */
@@ -2338,6 +2340,13 @@ static size_t web_page(char * buf, size_t cap)
         o = web_section_close(buf, o, cap);
     }
     {
+        const int g_return[] = {S_OVERLAY_RETURN_SEC, S_OVERLAY_HOLD_DIST};
+        o = web_section_open(buf, o, cap, "Вікна: час повернення й утримання",
+            "Час повернення — скільки секунд відкрите вікно, перш ніж повернутися на попередній екран (0 — не повертати автоматично). Утримання — поки датчик присутності бачить людину ближче заданої відстані, вікно не закривається (0 — вимкнено).");
+        o = web_setting_fields(buf, o, cap, g_return, 2);
+        o = web_section_close(buf, o, cap);
+    }
+    {
         const int g_surf[] = {S_BG_OPA_DARK, S_BG_OPA_LIGHT, S_CARD_OPA_DARK, S_CARD_OPA_LIGHT};
         o = web_section_open(buf, o, cap, "Фон і прозорість вікон",
             "Фон — непрозорість фонового зображення. Вікна — прозорість карток, панелей і кнопок на головному екрані, сторінках «Дім», «Світло» та оверлеях. Окремо для темної й світлої теми.");
@@ -3588,10 +3597,11 @@ static void ui_update_values(void)
         float v = st.home_power;
         if (v >= 1000.0f) lv_label_set_text_fmt(home_value, "%.1f кВт", v / 1000.0f);
         else lv_label_set_text_fmt(home_value, "%.0f Вт", v);
-        uint32_t color = (v < 1500.0f) ? COL_GREEN : ((v < 3500.0f) ? COL_YELLOW : COL_RED);
+        float pctf = (v / 9000.0f) * 100.0f;
+        uint32_t color = (pctf < 30.0f) ? COL_GREEN : ((pctf < 70.0f) ? COL_YELLOW : COL_RED);
         lv_obj_set_style_arc_color(home_arc, lv_color_hex(color), LV_PART_INDICATOR);
         lv_obj_set_style_text_color(home_icon_lbl, lv_color_hex(color), 0);
-        int pct = (int)((v / 5000.0f) * 100.0f);
+        int pct = (int)pctf;
         lv_arc_set_value(home_arc, pct > 100 ? 100 : pct);
     }
 
@@ -3688,10 +3698,27 @@ static void ui_update_wifi(void)
 
 static bool overlay_visible(lv_obj_t * ov) { return ov && !lv_obj_has_flag(ov, LV_OBJ_FLAG_HIDDEN); }
 
+static int overlay_return_ms(void)
+{
+    int sec = settings[S_OVERLAY_RETURN_SEC].val;
+    if(sec < 0) sec = 0;
+    if(sec > 3600) sec = 3600;
+    return sec * 1000;
+}
+
+static bool overlay_hold_active(void)
+{
+    int th = settings[S_OVERLAY_HOLD_DIST].val;
+    return th > 0 && dist_mm > 0 && dist_mm <= th;
+}
+
 static void close_timer_cb(lv_timer_t * t)
 {
     lv_obj_t * ov = (lv_obj_t *)lv_timer_get_user_data(t);
-    if(ov) lv_obj_add_flag(ov, LV_OBJ_FLAG_HIDDEN);
+    if(!ov) { lv_timer_pause(t); return; }
+    if(overlay_return_ms() <= 0) { lv_timer_pause(t); return; }
+    if(overlay_hold_active()) { lv_timer_reset(t); return; }
+    lv_obj_add_flag(ov, LV_OBJ_FLAG_HIDDEN);
     lv_timer_pause(t);
 }
 
@@ -3715,7 +3742,28 @@ static void overlay_back_cb(lv_event_t * e)
 static void open_overlay(lv_obj_t * ov, lv_timer_t * t)
 {
     lv_obj_remove_flag(ov, LV_OBJ_FLAG_HIDDEN);
-    if(t) { lv_timer_reset(t); lv_timer_resume(t); }
+    if(t) {
+        int ms = overlay_return_ms();
+        if(ms <= 0) lv_timer_pause(t);
+        else { lv_timer_set_period(t, (uint32_t)ms); lv_timer_reset(t); lv_timer_resume(t); }
+    }
+}
+
+static void overlay_timers_refresh(void)
+{
+    int ms = overlay_return_ms();
+    lv_timer_t * ts[] = { close_battery_timer, close_home_timer, close_inverter_timer,
+                          close_wifi_timer, close_light_timer, close_house_timer, close_home_lights_timer };
+    lv_obj_t * ovs[] = { battery_overlay, home_power_overlay, inverter_overlay,
+                         wifi_overlay, light_overlay, house_overlay, home_lights_overlay };
+    for(size_t i = 0; i < sizeof(ts) / sizeof(ts[0]); i++) {
+        if(!ts[i]) continue;
+        if(ms > 0) lv_timer_set_period(ts[i], (uint32_t)ms);
+        if(ovs[i] && overlay_visible(ovs[i])) {
+            if(ms <= 0) lv_timer_pause(ts[i]);
+            else lv_timer_resume(ts[i]);
+        }
+    }
 }
 
 static void battery_card_cb(lv_event_t * e) { (void)e; ha_refresh_bms(); ui_update_bms(); open_overlay(battery_overlay, close_battery_timer); }
@@ -5737,6 +5785,7 @@ static void sensor_timer_cb(lv_timer_t * t)
         if(overlay_visible(house_overlay) && close_house_timer) lv_timer_reset(close_house_timer);
         if(overlay_visible(home_lights_overlay) && close_home_lights_timer) lv_timer_reset(close_home_lights_timer);
     }
+    overlay_timers_refresh();
     if(overlay_visible(battery_overlay) || overlay_visible(home_power_overlay) || overlay_visible(inverter_overlay) || overlay_visible(wifi_overlay) || overlay_visible(light_overlay) || overlay_visible(house_overlay) || overlay_visible(home_lights_overlay) || overlay_visible(assist_ov)) last_activity = now;
     if(pres) last_activity = now;
 

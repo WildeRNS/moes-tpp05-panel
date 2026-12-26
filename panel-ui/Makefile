@@ -1,11 +1,11 @@
-CC = /home/hermes/.local/opt/aarch64-linux-musl-cross/bin/aarch64-linux-musl-gcc
-CXX = /home/hermes/.local/opt/aarch64-linux-musl-cross/bin/aarch64-linux-musl-g++
+CC = aarch64-linux-musl-gcc
+CXX = aarch64-linux-musl-g++
 CFLAGS = -O1 -pthread -DLV_CONF_INCLUDE_SIMPLE -I. -I lvgl-9.2.2
 LVGL_SRCS = $(shell find lvgl-9.2.2/src -name '*.c')
 OBJS = build/main.o build/assistant.o $(patsubst lvgl-9.2.2/%.c,build/lvgl/%.o,$(LVGL_SRCS))
 
 # Local wake-word detector (ESPHome micro-wake-word alexa v2 + TFLM)
-TFLM_DIR ?= /home/hermes/.hermes/profiles/developer/cache/scratch/tflite-micro
+TFLM_DIR ?= ../tflite-micro
 TFLM_LIB ?= $(TFLM_DIR)/gen/linux_aarch64_release_with_logs_gcc/lib/libtensorflow-microlite.a
 WAKE_MF_DIR = wake/include/tensorflow/lite/experimental/microfrontend/lib
 WAKE_INC = -I wake/include -I wake/kissfft -I$(TFLM_DIR) \
@@ -16,7 +16,7 @@ WAKE_MF_CC = $(wildcard $(WAKE_MF_DIR)/*.cc)
 WAKE_OBJS = $(patsubst wake/%.c,build/wake/%.o,$(WAKE_MF_C)) \
             $(patsubst wake/%.cc,build/wake/%.o,$(WAKE_MF_CC)) \
             build/wake/kissfft/kiss_fft.o build/wake/kissfft/kiss_fftr.o \
-            build/wake/alexa_model_data.o build/wake/wake_local.o
+            build/wake/alexa_model_data.o build/wake/wake_chime_data.o build/wake/wake_local.o
 
 all: build/lvgl_hello
 
@@ -45,6 +45,10 @@ build/wake/kissfft/%.o: wake/kissfft/%.c
 	$(CC) -O2 -DFIXED_POINT=16 -I wake/kissfft -c $< -o $@
 
 build/wake/alexa_model_data.o: wake/alexa_model_data.c
+	@mkdir -p build/wake
+	$(CC) -O2 -c $< -o $@
+
+build/wake/wake_chime_data.o: wake/wake_chime_data.c
 	@mkdir -p build/wake
 	$(CC) -O2 -c $< -o $@
 

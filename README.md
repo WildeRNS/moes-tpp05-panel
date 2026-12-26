@@ -39,6 +39,272 @@ Home Assistant (REST API), керується з браузера, викори�
 [Екран і датчики](docs/web_display.png) · [Асистент](docs/web_assistant.png) ·
 [Дім](docs/web_home.png) · [Світло](docs/web_lights.png).
 
+## З нуля: стокова панель → наш LVGL (покроково)
+
+Цей розділ — для панелі, яка ще працює на **стоковій прошивці Tuya** (Tuya-UI). Він описує
+весь шлях: від першого підключення до Wi-Fi до власного дашборда LVGL і веб-панелі `:8080`.
+Нічого з описаного не вимагає паяльника, SWD чи перепрошивки радіо EFR32MG21 — радіо можна
+лишити стоковим (BT-проксі та Zigbee-координатор — окремі необов'язкові кроки нижче).
+
+> У прикладах нижче `<panel-ip>` — IP панелі, `<pc-ip>` — IP комп'ютера в тій самій мережі,
+> `<ha-ip>` — IP Home Assistant. Замініть їх своїми. Не публікуйте `config.ini`, токени,
+> `authorized_keys`, а також SSID/MAC/IP у скріншотах і логах.
+
+### 1. Підключити панель до мережі й дізнатися IP
+
+1. Увімкніть панель зі стоковою прошивкою. Пройдіть стоковий візард Wi-Fi (мережа **2.4 ГГц**;
+   RTL8723FS не працює з 5 ГГц) або прив'яжіть панель у Tuya/Smart Life так, як зазвичай, щоб
+   вона отримала адресу в вашій LAN. Після отримання IP хмара Tuya для подальших кроків не потрібна.
+2. Знайдіть IP панелі у списку DHCP-клієнтів роутера (бажано закріпити її як статичну резервацію,
+   щоб IP не змінювався). Перевірте з ПК: `ping -c 3 <panel-ip>`.
+3. **Не перевіряйте порт 8090** браузером, `nc` чи сканером до запуску `poc_8090.py`: factory-сервіс
+   на стоковій прошивці розрахований на **перше з'єднання після перезавантаження**.
+
+### 2. Тимчасовий root через factory-порт 8090
+
+На ПК має бути Python 3 і цей репозиторій. Скрипт `tools/poc_8090.py` використовує вразливість
+factory-тесту (unquoted `fileType`) і піднімає на панелі тимчасовий root-`telnetd` на порту **2323**
+(працює до наступного перезавантаження).
+
+1. Вимкніть і знову увімкніть панель (перезавантаження). Дочекайтеся, поки вона знову з'явиться в
+   Wi-Fi і почне відповідати на `ping <panel-ip>` (зазвичай ~30–60 с).
+2. Відразу запустіть з ПК у теці репозиторію:
+
+   ```sh
+   python3 tools/poc_8090.py <panel-ip>
+   ```
+
+   Скрипт має вивести `enter_prod:`, `gdl_start:`, `gdl_doing:`, `gdl_finish:` і рядок
+   `Temporary root shell: telnet <panel-ip> 2323`. Він мусить бути **першим** з'єднанням на TCP 8090
+   після цього ребуту. Якщо сталася помилка/таймаут/відмова — знову перезавантажте панель і
+   повторіть; не запускайте скрипт удруге без ребуту.
+3. Підключіться до тимчасового root-шелла з ПК:
+
+   ```sh
+   telnet <panel-ip> 2323
+   # або, якщо немає telnet: nc <panel-ip> 2323
+   ```
+
+   Перевірте `id` — має бути `uid=0(root)`. Пароля немає. Шелл живе до перезавантаження панелі,
+   тому не закривайте його передчасно й не залишайте порт 2323 доступним із зовнішньої мережі.
+
+### 3. Бекап стокових файлів (обов'язково)
+
+У тимчасовому shell на панелі:
+
+```sh
+mkdir -p /tuya/data/stock-backup
+cp /etc/init.d/S99tuya-app /tuya/data/stock-backup/S99tuya-app.stock
+cp /tuya/data/wpa_0_8.conf /tuya/data/stock-backup/wpa_0_8.conf.stock
+cp /etc/passwd /tuya/data/stock-backup/passwd.stock
+cp /etc/asound.conf /tuya/data/stock-backup/asound.conf.stock 2>/dev/null
+sync
+ls -l /tuya/data/stock-backup
+```
+
+`/tuya/data` — розділ, який зберігається між перезавантаженнями. Саме `S99tuya-app.stock` —
+головний шлях відкату до стокового Tuya-UI. Копія стокового `S99tuya-app` також лежить у репозиторії:
+`panel/init.d/S99tuya-app.orig`.
+
+### 4. Постійний SSH: ставимо dropbear
+
+Тимчасовий telnet зникне після ребуту, тому одразу ставимо постійний SSH.
+
+1. **На ПК** підготуйте робочу теку `~/tpp05-bootstrap`:
+   - завантажте зі сторінки https://github.com/sagemathinc/dropbear/releases файл
+     `dropbear-aarch64-linux-musl.tar.xz` і розпакуйте його;
+   - покладіть у `~/tpp05-bootstrap` бінарники `dropbear` (за наявності — також `dropbearkey`);
+   - скопіюйте туди ж `panel/init.d/S60dropbear` з цього репозиторію;
+   - запустіть простий HTTP-сервер для передачі файлів на панель:
+
+     ```sh
+     cd ~/tpp05-bootstrap
+     python3 -m http.server 8000 --bind 0.0.0.0
+     ```
+
+     Якщо на ПК увімкнений фаєрвол — тимчасово відкрийте TCP 8000 для `<panel-ip>`.
+
+2. **У telnet на панелі** завантажте та встановіть dropbear (перевірте, що `wget` на панелі є):
+
+   ```sh
+   mkdir -p /tuya/data/bin /etc/dropbear
+   cd /tuya/data/bin
+   wget -qO dropbear http://<pc-ip>:8000/dropbear
+   chmod 755 dropbear
+   # якщо у вас є dropbearkey:
+   wget -qO dropbearkey http://<pc-ip>:8000/dropbearkey && chmod 755 dropbearkey
+   ```
+
+3. **На ПК** створіть SSH-ключ (якщо його ще немає) і покажіть публічну частину:
+
+   ```sh
+   ssh-keygen -t ed25519 -f ~/.ssh/moes_panel_ed25519 -C panel-key
+   cat ~/.ssh/moes_panel_ed25519.pub
+   ```
+
+   Якщо ключ уже існує — не перезаписуйте його, використайте наявний.
+
+4. **У telnet на панелі** додайте публічний ключ і root-запис у passwd (рядок `ssh-ed25519 ...`
+   вставте повністю, одним рядком):
+
+   ```sh
+   mkdir -p /tuya/data/root/.ssh
+   chmod 700 /tuya/data/root/.ssh
+   cat >> /tuya/data/root/.ssh/authorized_keys <<'EOF'
+   ssh-ed25519 <ВСТАВТЕ_ПУБЛІЧНИЙ_КЛЮЧ> panel-key
+   EOF
+   chmod 600 /tuya/data/root/.ssh/authorized_keys
+   grep -q '^root:' /etc/passwd || echo 'root:x:0:0:root:/tuya/data/root:/bin/sh' >> /etc/passwd
+   mkdir -p /etc/dropbear
+   wget -qO /etc/init.d/S60dropbear http://<pc-ip>:8000/S60dropbear
+   chmod 755 /etc/init.d/S60dropbear
+   /etc/init.d/S60dropbear start
+   ```
+
+   `/etc` на панелі — це overlay поверх `/tuya/data/etc`, тому зміни в `/etc/...` зберігаються
+   між перезавантаженнями. `S60dropbear` слухає порт 22, парольний вхід вимкнено (`-s`),
+   вхід — лише за ключем.
+
+5. **На ПК** перевірте SSH (перший раз підтвердіть fingerprint):
+
+   ```sh
+   ssh -i ~/.ssh/moes_panel_ed25519 root@<panel-ip> 'id; uname -a'
+   ```
+
+   Має бути `uid=0(root)` і `Linux ... aarch64`. **Не перезавантажуйте панель до встановлення
+   нового `S99tuya-app`** (крок 6): стоковий `S99` не запускає `S60dropbear`, і після ребуту SSH
+   не підніметься — довелося б знову проходити factory root. Якщо все ж перезавантажили —
+   повторіть кроки 2–4.
+
+### 5. Скопіювати дашборд, шрифти й конфіги
+
+Далі працюємо з ПК через `ssh`/`scp` (ключ `~/.ssh/moes_panel_ed25519`). Перед цим переконайтеся,
+що у вас є зібраний `build/lvgl_hello` (див. розділ «Збірка» нижче) і стокові файли з кроку 3.
+
+1. **Бінарник, скрипти й шрифти:**
+
+   ```sh
+   scp -i ~/.ssh/moes_panel_ed25519 build/lvgl_hello root@<panel-ip>:/tuya/data/bin/
+   scp -i ~/.ssh/moes_panel_ed25519 panel/scripts/btproxy_ctl.sh panel/scripts/zigbee_bridge.sh \
+       root@<panel-ip>:/tuya/data/bin/
+   ssh -i ~/.ssh/moes_panel_ed25519 root@<panel-ip> \
+       'chmod 755 /tuya/data/bin/lvgl_hello /tuya/data/bin/btproxy_ctl.sh /tuya/data/bin/zigbee_bridge.sh; mkdir -p /tuya/data/ui/fonts'
+   scp -i ~/.ssh/moes_panel_ed25519 panel-ui/fonts/Inter-Medium.ttf panel-ui/fonts/Inter-SemiBold.ttf \
+       root@<panel-ip>:/tuya/data/ui/fonts/
+   scp -i ~/.ssh/moes_panel_ed25519 panel-ui/fonts/MaterialSymbolsOutlined-subset.ttf \
+       root@<panel-ip>:/tuya/data/ui/fonts/MaterialSymbolsOutlined.ttf
+   ```
+
+   Важливо: у `/tuya/data/ui/fonts/` файл має називатися саме **`MaterialSymbolsOutlined.ttf`**
+   (у репозиторії він `MaterialSymbolsOutlined-subset.ttf`).
+
+2. **Обов'язковий `config.ini`** — підключення до Home Assistant. Зробіть локальну копію
+   (не комітьте її!), відредагуйте й залийте з правами `600`:
+
+   ```sh
+   cp panel/examples/config.ini.example /tmp/tpp05-config.ini
+   $EDITOR /tmp/tpp05-config.ini
+   ```
+
+   Мінімум для роботи:
+
+   ```ini
+   ha_url=http://<ha-ip>:8123
+   ha_token=<ДОВГОТРИВАЛИЙ_ТОКЕН_HA>
+   theme_mode=auto
+   ```
+
+   `ha_token` — long-lived access token із Home Assistant (Профіль → Безпека → Довготривалі токени
+   доступу). `theme_mode` — `auto`, `light` або `dark`. Опційно `wake_host`/`wake_port` — лише
+   якщо використовуєте зовнішній TCP wake-сервіс; локальний wake word у бінарнику працює без них.
+
+   ```sh
+   scp -i ~/.ssh/moes_panel_ed25519 /tmp/tpp05-config.ini root@<panel-ip>:/tuya/data/ui/config.ini
+   ssh -i ~/.ssh/moes_panel_ed25519 root@<panel-ip> 'chmod 600 /tuya/data/ui/config.ini'
+   ```
+
+3. **Необов'язкові файли:**
+   - `settings.ini` — можна почати з `panel/examples/settings.ini.example` і покласти в
+     `/tuya/data/ui/settings.ini` (`chmod 600`). Якщо файлу немає, застосунок використає вбудовані
+     типові значення, а при збереженні у веб-панелі створить файл сам.
+   - `entities.ini` — перевизначення ID сутностей HA. У репозиторій не входить (ID у кожної
+     інсталяції свої); зручніше задати їх після першого запуску у веб-панелі (вкладки «Дім» і
+     «Світло»), файл створиться автоматично з правами `600`. Якщо у вас інші назви сутностей,
+     ніж типові в коді, обов'язково налаштуйте їх до використання дашборда.
+   - `bg.bin` — необов'язковий фон 480×854 RGB565: можна скопіювати `assets/bg.bin` у
+     `/tuya/data/ui/bg.bin` або згенерувати зі свого зображення:
+     `python3 tools/make_bg.py background.png /tmp/bg.bin --darken 0.82` (потрібен Pillow).
+   - **Голосовий асистент** використовує стокові `arecord`, `gst-play-1.0`/`aplay` і
+     `/etc/asound.conf` (`pcm.test_mic1`); бінарник уже містить локальний wake word «Алекса».
+     Перевірити: `ssh ... 'which arecord gst-play-1.0; grep test_mic1 /etc/asound.conf'`.
+     Для відповідей HA потрібен той самий `ha_token`; pipeline вибирається пізніше в HA/веб-панелі.
+   - **BT-проксі** (необов'язково, для LVGL не потрібен): окремо завантажте `btproxy` v0.11.0
+     для linux-arm64 з https://github.com/yuzi-co/btproxy/releases, покладіть
+     `/tuya/data/bin/btproxy` (`chmod 755`), скопіюйте `panel/examples/btproxy.conf.example` у
+     `/tuya/data/ui/btproxy.conf` (`chmod 600`) і за потреби відредагуйте. `S99tuya-app` сам
+     запустить `btproxy_ctl.sh`, якщо бінарник і конфіг на місці; у HA додається ESPHome BLE proxy
+     на `<panel-ip>:6053`.
+   - **Zigbee-координатор** (необов'язково, лише після перепрошивки радіо): стокове радіо
+     EFR32MG21 — Tuya multiprotocol RCP, для ZHA/Z2M його треба перепрошити в EmberZNet NCP
+     (див. `firmware/README.md` і `tools/xmodem_flash.py`). Без перепрошивки `zigbee_bridge.sh`
+     не потрібен; не чіпайте радіо, якщо вам потрібен лише LVGL-дашборд.
+
+### 6. Замінити автозапуск і перезавантажити
+
+Стоковий `/etc/init.d/S99tuya-app` запускає `/tuya/app/startup.sh` (Tuya-UI та сервіси). Наш
+`S99tuya-app` натомість піднімає `wlan0`/`wpa_supplicant`/`udhcpc` зі стоковим
+`/tuya/data/wpa_0_8.conf`, запускає `btproxy_ctl.sh` (якщо є), `zigbee_bridge.sh` (якщо є),
+`lvgl_hello` і `S60dropbear`; Tuya-застосунок більше не стартує.
+
+```sh
+scp -i ~/.ssh/moes_panel_ed25519 panel/init.d/S99tuya-app root@<panel-ip>:/etc/init.d/S99tuya-app
+ssh -i ~/.ssh/moes_panel_ed25519 root@<panel-ip> \
+    'chmod 755 /etc/init.d/S99tuya-app /etc/init.d/S60dropbear; sh -n /etc/init.d/S99tuya-app && echo syntax-ok'
+```
+
+Після `syntax-ok` перезавантажте панель:
+
+```sh
+ssh -i ~/.ssh/moes_panel_ed25519 root@<panel-ip> 'sync; reboot'
+```
+
+Зачекайте ~40–60 с. Перевірка:
+
+```sh
+ping -c 3 <panel-ip>
+ssh -i ~/.ssh/moes_panel_ed25519 root@<panel-ip> \
+    'pgrep -lf lvgl_hello; tail -n 20 /tuya/data/lvgl_hello.log; pgrep -f voice_control_rk3308 || true'
+curl -s http://<panel-ip>:8080/state
+```
+
+`pgrep -lf lvgl_hello` має показати процес, `voice_control_rk3308` — нічого (Tuya-UI не запущена),
+а у браузері відкривається `http://<panel-ip>:8080/`. Якщо екран чорний — перевірте
+`tail -n 50 /tuya/data/lvgl_hello.log` і чи лежать шрифти з правильними іменами.
+
+### 7. Перше налаштування після запуску
+
+1. Відкрийте `http://<panel-ip>:8080/` з ПК у тій самій LAN (веб-панель поки без авторизації).
+2. Вкладки «Дім» і «Світло» — задайте ID сутностей HA і назви світил; «Огляд» — перевірте стан,
+   реле, Wi-Fi; «Екран і датчики» — яскравість, присутність, тему, скрінсейвер, час повернення
+   вікон і поріг утримання; «Асистент» — розклад, мікрофон, гучність і pipeline.
+3. Встановіть кастомну інтеграцію HA (`ha/custom_components/tpp05_panel`) — див. розділ
+   «Home Assistant інтеграція» нижче; у config flow вкажіть `<panel-ip>:8080`.
+4. Перевірте, що `/tuya/data/ui/config.ini` має права `600`, а веб-панель недоступна з інтернету.
+
+### 8. Відкат до стокової прошивки
+
+Якщо потрібно повернути Tuya-UI:
+
+```sh
+ssh -i ~/.ssh/moes_panel_ed25519 root@<panel-ip> \
+    'cp /tuya/data/stock-backup/S99tuya-app.stock /etc/init.d/S99tuya-app; chmod 755 /etc/init.d/S99tuya-app; sync; reboot'
+```
+
+Якщо змінювали Wi-Fi через веб-панель і хочете повернути стоковий конфіг:
+`cp /tuya/data/stock-backup/wpa_0_8.conf.stock /tuya/data/wpa_0_8.conf`. Радіо EFR32MG21
+залишається стоковим, якщо ви його не перепрошивали; після перепрошивки повернення — за
+`firmware/stock/README.md`.
+
 ## Що вміє
 
 * **Головний екран**: заряд батареї BMS та інвертор, потужність PV/будинку, генерація за день і
@@ -63,6 +329,9 @@ Home Assistant (REST API), керується з браузера, викори�
   максимум видимої історії, тож крива заповнює майже всю висоту; підписи шкали (0.1 / 0.05 / 0)
   і ввесь текст блоку — **білі в обох темах**, включно зі світлою. Унизу екрана — дві
   напівпрозорі кнопки в стилі верхніх карток — **«Світло»** і **«Дім»**.
+  Під карткою батареї — три круглі індикатори: споживання будинку (перший), PV і батарея.
+  Шкала споживання будинку — **0–9 кВт** (максимум 9 кВт), дуга заповнюється пропорційно, а колір
+  змінюється від зеленого до жовтого/червоного (пороги 30 % і 70 % шкали).
 * **Вікна-оверлеї** (BMS, Електрика, Інвертор, Wi-Fi, Світло, Дім — відкриваються тапом по
   картці/кнопці): оформлення відповідає поточній темі — фон екрана з `bg.bin` і `bg_opa_*`,
   усі картки, панелі й кнопки мають той самий колір і прозорість, що й картки головного
@@ -144,7 +413,10 @@ Home Assistant (REST API), керується з браузера, викори�
   окремо для темної та світлої теми (`bg_opa_dark`, `bg_opa_light`, 0–100 %, у веб-панелі), а прозорість вікон/карток —
   `card_opa_dark` і `card_opa_light` (типово 50 %);
   якщо файлу немає, лишається плаский фон.
-* **Оверлеї** (тап по картках): BMS, будинок, інвертор, Wi-Fi. Автозакриття 30 с, кнопка «‹».
+* **Оверлеї** (тап по картках): BMS, будинок, інвертор, Wi-Fi, Світло, Дім. Час автоповернення
+  задається `overlay_return_sec` (типово 30 с; `0` — не повертати автоматично) у веб-панелі;
+  якщо `overlay_hold_dist_mm` > 0 і датчик присутності бачить людину ближче цього порогу, вікно
+  не закривається, поки присутність активна. Кнопка «‹» закриває вікно завжди.
   Анімація стрілки заряджання, коли інвертор заряджає.
 * **Веб-панель на `:8080`** (без авторизації — тільки LAN):
   * інтерфейс розбито на 5 вкладок: «Огляд» (стан, керування двома реле, мережі та
@@ -152,7 +424,8 @@ Home Assistant (REST API), керується з браузера, викори�
     запам’ятовується (URL hash + localStorage), біля складних налаштувань є короткі описи,
     форми `/settings` і `/save` зберігають усі поля незалежно від відкритої вкладки;
     налаштування згруповані за змістом (автояскравість, присутність і сон, тема,
-    скрінсейвер, погода на скрінсейвері, фон і прозорість вікон, режим/розклад асистента,
+    скрінсейвер, погода на скрінсейвері, фон і прозорість вікон, час повернення й утримання вікон,
+    режим/розклад асистента,
     розпізнавання/звук, погода й клімат, ТВ і статус HA, енергія); технічні групи сутностей
     згорнуті;
   * сутності HA (82 поля, з підписами; групи «Головний екран», «BMS», «Електрика», «Інвертор», «Дім» — 12 світил домашнього списку, 9 редагованих назв сторінки «Світло» та системні поля дашборду) → `POST /save`, `/tuya/data/ui/entities.ini`, застосовується за ~5 с;
@@ -161,7 +434,9 @@ Home Assistant (REST API), керується з браузера, викори�
     крок lux-налаштувань 0.01 lx), сон за ToF-присутністю (таймаут, яскравість/вимкнення),
     підсвітка скрінсейвера за lux з окремими порогами `screensaver_lux_min`/`screensaver_lux_max`
     і власним діапазоном яскравості `screensaver_bright_min`…`screensaver_bright_max`,
-    нічна тема за lux → `POST /settings`, `/tuya/data/ui/settings.ini`;
+    нічна тема за lux, час автоповернення вікон `overlay_return_sec` (0–3600 с, 0 — не повертати)
+    й утримання вікна за присутністю `overlay_hold_dist_mm` (0–4000 мм, 0 — вимкнено)
+    → `POST /settings`, `/tuya/data/ui/settings.ini`;
   * **реле**: картка «Реле панелі» на вкладці «Огляд» — стан і кнопки «Увімкнути/Вимкнути» для `KC_CTL1`/`KC_CTL2` (`POST /relay`, `relay=1|2&on=0|1`);
   * **Wi-Fi** (вкладка «Огляд», блок «Мережа»): статус, скан мереж, підключення до нової мережі;
   * **Bluetooth-проксі** (там само): увімк./вимк., назва/зона/порт/ключ шифрування/mDNS/`avoid_wifi` → перезапуск;
@@ -216,17 +491,24 @@ curl -L https://github.com/lvgl/lvgl/archive/refs/tags/v9.2.2.tar.gz -o lvgl.tar
 tar xzf lvgl.tar.gz -C panel-ui/          # → panel-ui/lvgl-9.2.2
 
 # 2) крос-компілятор (musl, aarch64)
-#    напр. aarch64-linux-musl-cross з https://musl.cc/ (розпакувати, додати bin у PATH або CROSS=...)
+#    напр. aarch64-linux-musl-cross з https://musl.cc/ — розпакуйте й додайте його bin у PATH
 
-# 3) TFLite Micro (для локального wake word) — інструкція в panel-ui/wake/README.md
-#    → tflite-micro/gen/linux_aarch64_release_with_logs_gcc/lib/libtensorflow-microlite.a
+# 3) TFLite Micro (для локального wake word «Алекса»)
+git clone --depth 1 https://github.com/tensorflow/tflite-micro.git
+cd tflite-micro
+make -j4 -f tensorflow/lite/micro/tools/make/Makefile microlite \
+  BUILD_TYPE=release_with_logs TARGET=linux TARGET_ARCH=aarch64 \
+  TARGET_TOOLCHAIN_ROOT=<шлях-до-тулчейну>/bin/ \
+  TARGET_TOOLCHAIN_PREFIX=aarch64-linux-musl-
+# → tflite-micro/gen/linux_aarch64_release_with_logs_gcc/lib/libtensorflow-microlite.a
+cd ..
 
+# 4) дашборд (Makefile типово бере ../tflite-micro і aarch64-linux-musl-* з PATH)
 cd panel-ui
-make -j4 \
-  CC=/шлях/до/aarch64-linux-musl-gcc \
-  CXX=/шлях/до/aarch64-linux-musl-g++ \
-  TFLM_DIR=/шлях/до/tflite-micro
-# → build/lvgl_hello (статичний aarch64, ~1.4 МБ)
+make -j4
+# за бажанням — зменшити бінарник:
+aarch64-linux-musl-strip -s build/lvgl_hello
+# → build/lvgl_hello (статичний aarch64, ~1.4 МБ після strip)
 ```
 
 `Makefile` очікує `panel-ui/lvgl-9.2.2/` і `libtensorflow-microlite.a` (шлях через `TFLM_DIR` /
@@ -236,7 +518,9 @@ make -j4 \
 Шрифти з `panel-ui/fonts/` — на панель у `/tuya/data/ui/fonts/` (підмножина Material Symbols
 вже містить `U+E029`/`U+E02B` для іконок мікрофона; див. `panel-ui/fonts/README.md`).
 
-## Встановлення на панель
+## Встановлення на панель (довідник файлів)
+
+> Покроковий старт зі стокової прошивки (factory root → dropbear → файли → ребут → відкат) — у розділі «З нуля: стокова панель → наш LVGL (покроково)» вище. Нижче — короткий довідник шляхів і файлів.
 
 > Спочатку бекап: у `~/.hermes/backups/...` (у нас) або просто зкопіюйте те, що змінюєте.
 > Стоковий `/tuya/data/etc/init.d/S99tuya-app` збережіть — це шлях відкату до Tuya-UI.
@@ -344,7 +628,7 @@ ToF — `in_distance_raw` (scale 1, мм). `bg_opa_dark`, `bg_opa_light` — н�
 
 ## Home Assistant інтеграція (`tpp05_panel`)
 
-Кастомна інтеграція для HA лежить у `ha/custom_components/tpp05_panel/` (v0.2.9, домен
+Кастомна інтеграція для HA лежить у `ha/custom_components/tpp05_panel/` (v0.2.10, домен
 `tpp05_panel`). Опитує панель раз на 3 с (`GET /state` + `GET /api/settings`), а керує через
 `POST /api/settings` (form-urlencoded, часткове оновлення), `POST /control` (`wake`, `theme_toggle`)
 і `POST /api/assist_pipeline` (id обраного Assist pipeline). Створює один пристрій
@@ -379,7 +663,7 @@ cp -r ha/custom_components/tpp05_panel /config/custom_components/
 | `sensor` | `lux` (Освітленість), `distance_mm` (Відстань), `brightness` (Яскравість екрана) |
 | `binary_sensor` | `presence` (Присутність), `sleeping` (Екран спить), `dark` (Темна тема), `wifi` (Wi-Fi), `ha_fail` (Помилка зв'язку з HA), `mic_muted` (Фізичний mute мікрофона) |
 | `switch` | `auto_brightness`, `presence_on`, `lux_theme`, `screensaver`, `screensaver_lux` (Підсвітка скрінсейвера за lux), `weather_on`, `assistant_on` (Голосовий асистент), `mic_on` (Мікрофон), `relay_1` (Реле 1), `relay_2` (Реле 2) |
-| `number` | `bright_min`, `bright_max`, `presence_dim`, `presence_timeout`, `presence_dist`, `lux_theme_thresh` (lx, 0.01–1000, крок 0.01), `lux_bright_max` (lx, 0.10–1000, крок 0.01, типово 100.00), `screensaver_lux_min` (lx, 0.00–999.99, крок 0.01, типово 0.00), `screensaver_lux_max` (lx, 0.01–1000, крок 0.01, типово 10.00), `screensaver_bright_min` (0–255, типово 10), `screensaver_bright_max` (0–255, типово 96), `bg_opa_dark`, `bg_opa_light`, `card_opa_dark`, `card_opa_light`, `volume` (Гучність асистента, 0–100 %) |
+| `number` | `bright_min`, `bright_max`, `presence_dim`, `presence_timeout`, `presence_dist`, `lux_theme_thresh` (lx, 0.01–1000, крок 0.01), `lux_bright_max` (lx, 0.10–1000, крок 0.01, типово 100.00), `screensaver_lux_min` (lx, 0.00–999.99, крок 0.01, типово 0.00), `screensaver_lux_max` (lx, 0.01–1000, крок 0.01, типово 10.00), `screensaver_bright_min` (0–255, типово 10), `screensaver_bright_max` (0–255, типово 96), `bg_opa_dark`, `bg_opa_light`, `card_opa_dark`, `card_opa_light`, `overlay_return_sec` (Час повернення вікна, 0–3600 с), `overlay_hold_dist_mm` (Утримувати вікно, якщо відстань ≤, 0–4000 мм), `volume` (Гучність асистента, 0–100 %) |
 | `select` | `theme_mode` (`auto`/`light`/`dark`), `presence_action` (Приглушити / Вимкнути підсвітку), `pipeline` (Мовний асистент — вибір pipeline HA; `preferred` або назва pipeline) |
 | `assist_satellite` | сателіт Assist на пристрої панелі (видно в Assist-пристроях HA; area успадковує від пристрою) |
 | `text` | `weather_entity` (Погода — сутність HA, напр. `weather.home`) |
