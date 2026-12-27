@@ -5655,27 +5655,39 @@ static void build_ui(void)
     lv_label_set_text(ss_mic_icon, "\uE029");
     lv_obj_align(ss_mic_icon, LV_ALIGN_TOP_RIGHT, -22, 10);
 
-    /* weather at the bottom of the screensaver: icon + temperature + condition */
+    /* weather at the bottom of the screensaver: icon + temperature on the first line,
+       condition on the second line, both centred */
     ss_weather_row = lv_obj_create(ss_ov);
     lv_obj_remove_style_all(ss_weather_row);
     lv_obj_set_size(ss_weather_row, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
-    lv_obj_set_flex_flow(ss_weather_row, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_flow(ss_weather_row, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_flex_align(ss_weather_row, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_column(ss_weather_row, 14, 0);
-    lv_obj_align(ss_weather_row, LV_ALIGN_BOTTOM_MID, 0, -84);
+    lv_obj_set_style_pad_row(ss_weather_row, 4, 0);
+    lv_obj_align(ss_weather_row, LV_ALIGN_BOTTOM_MID, 0, -47);
     lv_obj_remove_flag(ss_weather_row, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_remove_flag(ss_weather_row, LV_OBJ_FLAG_CLICKABLE);
-    ss_weather_icon = lv_label_create(ss_weather_row);
+    lv_obj_t * ss_weather_top = lv_obj_create(ss_weather_row);
+    lv_obj_remove_style_all(ss_weather_top);
+    lv_obj_set_size(ss_weather_top, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(ss_weather_top, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(ss_weather_top, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_column(ss_weather_top, 14, 0);
+    lv_obj_remove_flag(ss_weather_top, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_remove_flag(ss_weather_top, LV_OBJ_FLAG_CLICKABLE);
+    ss_weather_icon = lv_label_create(ss_weather_top);
     lv_obj_set_style_text_font(ss_weather_icon, f_icons_large, 0);
     lv_obj_set_style_text_color(ss_weather_icon, lv_color_hex(COL_WHITE), 0);
     lv_label_set_text(ss_weather_icon, "\uE2BD");
-    ss_weather_temp = lv_label_create(ss_weather_row);
+    ss_weather_temp = lv_label_create(ss_weather_top);
     lv_obj_set_style_text_font(ss_weather_temp, f_title, 0);
     lv_obj_set_style_text_color(ss_weather_temp, lv_color_hex(COL_WHITE), 0);
     lv_label_set_text(ss_weather_temp, "");
     ss_weather_cond = lv_label_create(ss_weather_row);
     lv_obj_set_style_text_font(ss_weather_cond, f_small, 0);
     lv_obj_set_style_text_color(ss_weather_cond, lv_color_hex(COL_GRAY_BORDER), 0);
+    lv_obj_set_width(ss_weather_cond, 464);
+    lv_obj_set_style_text_align(ss_weather_cond, LV_TEXT_ALIGN_CENTER, 0);
+    lv_label_set_long_mode(ss_weather_cond, LV_LABEL_LONG_DOT);
     lv_label_set_text(ss_weather_cond, "");
     lv_obj_add_flag(ss_weather_row, LV_OBJ_FLAG_HIDDEN);
 
