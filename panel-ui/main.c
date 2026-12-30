@@ -28,6 +28,7 @@
 /* ---- palette (from yaml) ---- */
 #define COL_BLACK        0x000000
 #define COL_WHITE        0xFFFFFF
+#define COL_OFFWHITE     0xF8FAFC
 #define COL_GREEN        0x1A9C4B
 #define COL_RED          0xE53935
 #define COL_YELLOW       0xE08A1E
@@ -44,7 +45,7 @@
 #define FONT_DIR "/tuya/data/ui/fonts/"
 
 /* ---- fonts (tiny_ttf) ---- */
-static lv_font_t *f_small, *f_small_mode, *f_label, *f_value, *f_value_big, *f_pct, *f_title, *f_icons, *f_icons_small, *f_batt_dir, *f_state, *f_grid_off;
+static lv_font_t *f_small, *f_small_mode, *f_small_bold, *f_label, *f_value, *f_value_big, *f_pct, *f_title, *f_icons, *f_icons_small, *f_batt_dir, *f_state, *f_grid_off, *f_mdi;
 static bool have_grid_tower_icon = false;
 
 /* ---- widgets ---- */
@@ -99,14 +100,18 @@ static lv_obj_t *ov_card_p1, *lbl_bms_volts, *lbl_bms_cycles;
 static lv_obj_t *ov_card_p2, *lbl_bms_max_cell, *lbl_bms_min_cell;
 static lv_obj_t *ov_card_p3, *lbl_bms_avg_cell, *lbl_bms_delta;
 static lv_obj_t *ov_card_status, *lbl_bms_prot, *lbl_bms_bal;
-static lv_obj_t *ov_card_h_p1, *ov_card_h_p2, *ov_card_h_p3;
+static lv_obj_t *ov_card_h_p1, *ov_card_h_volt, *ov_card_h_p2, *ov_card_h_p3;
 static lv_obj_t *ov_card_inv_status, *ov_card_inv_warn, *ov_card_inv_pv, *ov_card_inv_gen;
+static lv_obj_t *ov_card_inv_priority, *lbl_inv_out_icon, *lbl_inv_out_val, *lbl_inv_chg_icon, *lbl_inv_chg_val;
+static lv_obj_t *ov_card_inv_temps, *lbl_inv_temp_inv, *lbl_inv_temp_pv, *lbl_inv_temp_dcdc;
 static lv_obj_t *home_back_btn_lbl, *lbl_home_title;
 static lv_obj_t *arc_gr2pw, *lbl_gr2pw_icon, *lbl_gr2pw_val, *lbl_gr2pw_unavail;
 static lv_obj_t *arc_inv220, *lbl_inv220_icon, *lbl_inv220_val, *lbl_inv220_unavail;
 static lv_obj_t *arc_gr2pw_volt, *lbl_gr2pw_volt, *arc_1din_volt, *lbl_1din_volt;
-static lv_obj_t *lbl_daily_en, *lbl_monthly_en;
-static lv_obj_t *lbl_forecast_title, *lbl_forecast_row1, *lbl_forecast_row2, *lbl_forecast_row3;
+static lv_obj_t *lbl_daily_en, *lbl_daily_en_val, *lbl_monthly_en, *lbl_monthly_en_val;
+static lv_obj_t *lbl_forecast_title, *lbl_forecast_today_lbl, *lbl_forecast_today_val,
+                 *lbl_forecast_sep, *lbl_forecast_tomorrow_lbl, *lbl_forecast_tomorrow_val,
+                 *lbl_forecast_row2, *lbl_forecast_row2_val;
 static lv_obj_t *inverter_back_btn_lbl, *lbl_inverter_title;
 static lv_obj_t *lbl_inv_site_mode, *lbl_inv_power_flow;
 static lv_obj_t *lbl_inv_warning_icon, *lbl_inv_alarm_context, *lbl_inv_warning_details;
@@ -119,7 +124,7 @@ static lv_timer_t *close_wifi_timer;
 static int wifi_up = -1;
 static lv_obj_t *light_overlay, *house_overlay, *home_lights_overlay, *curtain_overlay;
 static lv_obj_t *lightov_back_btn_lbl, *lbl_lightov_title;
-static lv_obj_t *curtain_back_btn_lbl, *lbl_curtain_title;
+static lv_obj_t *curtain_back_btn_lbl;
 static lv_timer_t *close_light_timer, *close_house_timer, *close_home_lights_timer, *close_curtain_timer;
 
 /* ---- Сторінка «Світло» (розширена) ---- */
@@ -245,24 +250,28 @@ static lv_obj_t *h_weather_icon, *h_weather_temp, *h_weather_cond, *h_fc_title, 
 typedef struct {
     lv_obj_t * glass;
     lv_obj_t * left, * right;
+    lv_obj_t * tie[2];
     lv_obj_t * sun;
     lv_obj_t * sun_ray[4];
     lv_obj_t * cloud[6];
     lv_obj_t * moon;
     lv_obj_t * moon_spot[2];
     lv_obj_t * star[8];
+    int span_w, panel_h;
+    int panel_left, panel_top;
 } curtain_scene_t;
-static curtain_scene_t h_curtain_scene, curtain_scene;
+static curtain_scene_t curtain_scene;
 static lv_obj_t *h_card_curtain, *h_curtain_status;
-static lv_obj_t *curtain_state_lbl, *curtain_pct_lbl;
+static lv_obj_t *curtain_title_lbl;
 static lv_obj_t *curtain_open_icon, *curtain_close_icon;
 static char curtain_state[24] = "—";
 static int curtain_pos = -1;
+static int curtain_preview_pos = -1;
 static bool curtain_force_night = false;
 static lv_obj_t *h_card_tv, *h_tv_icon, *h_tv_status, *h_tv_sw;
 static lv_obj_t *h_card_clim, *h_clim_cur_lbl, *h_clim_target_lbl, *h_clim_btn_minus, *h_clim_btn_plus;
 static lv_obj_t *h_clim_icon, *h_clim_rad_lbl, *h_clim_mode_btn[3], *h_clim_mode_lbl[3];
-static lv_obj_t *h_card_energy, *h_en_today_lbl, *h_en_max_lbl, *h_en_mid_lbl, *h_en_zero_lbl;
+static lv_obj_t *h_card_energy, *h_en_today_lbl, *h_en_today_val, *h_en_max_lbl, *h_en_mid_lbl, *h_en_zero_lbl;
 static lv_obj_t *h_en_grid[3], *h_en_bar[24], *h_en_x_lbl[5];
 static lv_obj_t *h_lights_card[HOUSE_N_LIGHTS], *h_lights_icon[HOUSE_N_LIGHTS], *h_lights_name[HOUSE_N_LIGHTS];
 static lv_obj_t *h_lights_status[HOUSE_N_LIGHTS], *h_lights_sw[HOUSE_N_LIGHTS];
@@ -294,9 +303,11 @@ typedef struct {
     float bms_full_cap, bms_rem_cap, bms_cycles, bms_avg_cell, bms_delta, bms_max_cell, bms_min_cell;
     float pv_day, pv_rem, daily_energy, monthly_energy;
     float gr2pw_power, inv220_power, gr2pw_volt, din_volt;
-    float forecast_today, forecast_tomorrow, avg_cons, avg_gen;
+    float forecast_today, forecast_tomorrow, forecast_total;
     float inv_pv1_power, inv_pv2_power, inv_pv1_voltage, inv_pv2_voltage;
     float inv_pv_gen_day, inv_pv1_gen_day, inv_pv2_gen_day;
+    float inv_temp_inverter, inv_temp_pv, inv_temp_dcdc;
+    char inv_output_priority[64], inv_charge_priority[64];
     char inv_priority[64], inv_site_mode[64], inv_system_status[64];
     char inv_power_flow[96], inv_alarm_context[96], inv_warning_details[96];
     char batt_status[32], batt_time_readable[48], batt_completion_date[48];
@@ -318,9 +329,10 @@ static void state_reset_nan(void)
         &st.bms_full_cap, &st.bms_rem_cap, &st.bms_cycles, &st.bms_avg_cell, &st.bms_delta,
         &st.bms_max_cell, &st.bms_min_cell, &st.pv_day, &st.pv_rem, &st.daily_energy,
         &st.monthly_energy, &st.gr2pw_power, &st.inv220_power, &st.gr2pw_volt, &st.din_volt,
-        &st.forecast_today, &st.forecast_tomorrow, &st.avg_cons, &st.avg_gen,
+        &st.forecast_today, &st.forecast_tomorrow, &st.forecast_total,
         &st.inv_pv1_power, &st.inv_pv2_power, &st.inv_pv1_voltage, &st.inv_pv2_voltage,
-        &st.inv_pv_gen_day, &st.inv_pv1_gen_day, &st.inv_pv2_gen_day
+        &st.inv_pv_gen_day, &st.inv_pv1_gen_day, &st.inv_pv2_gen_day,
+        &st.inv_temp_inverter, &st.inv_temp_pv, &st.inv_temp_dcdc
     };
     for (size_t i = 0; i < sizeof(vals) / sizeof(vals[0]); i++) *vals[i] = NAN;
 }
@@ -843,11 +855,15 @@ static ent_t ents[] = {
     {"monthly_energy",   "Електрика — спожито за місяць", "sensor.overal_in_house_monthly_energy_total", ""},
     {"forecast_today",   "Прогноз споживання — сьогодні", "sensor.house_energy_forecast_today", ""},
     {"forecast_tomorrow","Прогноз споживання — завтра", "sensor.house_energy_forecast_tomorrow", ""},
-    {"avg_cons",         "Середнє споживання (7д)", "", ""},
-    {"avg_gen",          "Середня генерація СЕС (7д)", "", ""},
+    {"forecast_total",   "Прогноз споживання на місяць", "sensor.miska_merezha_forecast_total", ""},
     /* Інвертор overlay */
     {"inv_site_mode",    "Інвертор — режим роботи", "sensor.anenji_anj_11kw_48v_wifi_p_site_mode", ""},
     {"inv_power_flow",   "Інвертор — потік потужності", "sensor.anenji_anj_11kw_48v_wifi_p_power_flow", ""},
+    {"inv_output_priority", "Інвертор — пріоритет роботи", "sensor.anenji_anj_11kw_48v_wifi_p_output_source_priority", ""},
+    {"inv_charge_priority", "Інвертор — пріоритет зарядки", "sensor.anenji_anj_11kw_48v_wifi_p_charge_source_priority", ""},
+    {"inv_temp_inverter", "Інвертор — температура інвертора", "sensor.anenji_anj_11kw_48v_wifi_p_inverter_temperature", ""},
+    {"inv_temp_pv",      "Інвертор — температура PV", "sensor.anenji_anj_11kw_48v_wifi_p_pv_temperature", ""},
+    {"inv_temp_dcdc",    "Інвертор — температура DC-DC", "sensor.anenji_anj_11kw_48v_wifi_p_dcdc_temperature", ""},
     {"inv_alarm_context","Інвертор — контекст тривоги", "sensor.anenji_anj_11kw_48v_wifi_p_alarm_context", ""},
     {"inv_warning_details","Інвертор — деталі попереджень", "sensor.anenji_anj_11kw_48v_wifi_p_warning_details", ""},
     {"inv_pv1_power",    "Інвертор — PV1 потужність", "sensor.anenji_anj_11kw_48v_wifi_p_pv1_power", ""},
@@ -1952,6 +1968,10 @@ static void ha_timer_cb(lv_timer_t * t)
             if(wt-- <= 0) { wt = 12; house_refresh_weather(); ui_update_house_weather(); }
             if(ht-- <= 0) { ht = 12; house_refresh_history(); ui_update_house_energy(); }
         }
+    }
+    if(overlay_visible(home_power_overlay)) {
+        static int en_ht = 0;
+        if(en_ht-- <= 0) { en_ht = 12; house_refresh_history(); ui_update_house_energy(); }
     }
     if(!ha_fail && settings[S_WEATHER].val && weather_tick-- <= 0) { weather_tick = 11; weather_refresh(); ui_update_weather(); }
     lv_timer_set_period(t, ha_fail ? 15000 : 5000);
@@ -3894,7 +3914,7 @@ static void overlay_timers_refresh(void)
 }
 
 static void battery_card_cb(lv_event_t * e) { (void)e; ha_refresh_bms(); ui_update_bms(); open_overlay(battery_overlay, close_battery_timer); }
-static void pill_home_cb(lv_event_t * e) { (void)e; ha_refresh_home(); ui_update_home(); open_overlay(home_power_overlay, close_home_timer); }
+static void pill_home_cb(lv_event_t * e) { (void)e; ha_refresh_home(); ui_update_home(); house_refresh_history(); ui_update_house_energy(); open_overlay(home_power_overlay, close_home_timer); }
 static void pill_pv_cb(lv_event_t * e) { (void)e; ha_refresh_inv(); ui_update_inverter(); open_overlay(inverter_overlay, close_inverter_timer); }
 static void pill_batt_cb(lv_event_t * e) { (void)e; ha_refresh_bms(); ui_update_bms(); open_overlay(battery_overlay, close_battery_timer); }
 static void wifi_icon_cb(lv_event_t * e) { (void)e; ui_update_wifi(); open_overlay(wifi_overlay, close_wifi_timer); }
@@ -4138,6 +4158,22 @@ static void btn_home_cb(lv_event_t * e)
     ui_update_house_lights();
 }
 
+/* transparent container: no background, border or shadow (theme not re-applied) */
+static lv_obj_t * ov_plain(lv_obj_t * parent, int x, int y, int w, int h)
+{
+    lv_obj_t * c = lv_obj_create(parent);
+    lv_obj_set_pos(c, x, y);
+    lv_obj_set_size(c, w, h);
+    lv_obj_set_style_radius(c, 0, 0);
+    lv_obj_set_style_bg_color(c, lv_color_hex(0x000000), 0);
+    lv_obj_set_style_bg_opa(c, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(c, 0, 0);
+    lv_obj_set_style_shadow_width(c, 0, 0);
+    lv_obj_set_style_pad_all(c, 0, 0);
+    lv_obj_remove_flag(c, LV_OBJ_FLAG_SCROLLABLE);
+    return c;
+}
+
 static lv_obj_t * ov_card(lv_obj_t * parent, int x, int y, int w, int h)
 {
     lv_obj_t * c = lv_obj_create(parent);
@@ -4313,17 +4349,17 @@ static void ui_update_home(void)
         lv_arc_set_value(arc_1din_volt, pct > 100 ? 100 : pct);
     }
 
-    if(isnan(st.daily_energy)) lv_label_set_text(lbl_daily_en, "Спожито за день: -- кВ.год");
-    else lv_label_set_text_fmt(lbl_daily_en, "Спожито за день: %.1f кВ.год", st.daily_energy);
-    if(isnan(st.monthly_energy)) lv_label_set_text(lbl_monthly_en, "Спожито за місяць: -- кВ.год");
-    else lv_label_set_text_fmt(lbl_monthly_en, "Спожито за місяць: %.1f кВ.год", st.monthly_energy);
+    if(isnan(st.daily_energy)) lv_label_set_text(lbl_daily_en_val, "-- кВ.год");
+    else lv_label_set_text_fmt(lbl_daily_en_val, "%.1f кВ.год", st.daily_energy);
+    if(isnan(st.monthly_energy)) lv_label_set_text(lbl_monthly_en_val, "-- кВ.год");
+    else lv_label_set_text_fmt(lbl_monthly_en_val, "%.1f кВ.год", st.monthly_energy);
 
-    if(isnan(st.forecast_today) || isnan(st.forecast_tomorrow)) lv_label_set_text(lbl_forecast_row1, "Сьогодні: --.-- | Завтра: --.--");
-    else lv_label_set_text_fmt(lbl_forecast_row1, "Сьогодні: %.2f | Завтра: %.2f", st.forecast_today, st.forecast_tomorrow);
-    if(isnan(st.avg_cons)) lv_label_set_text(lbl_forecast_row2, "Сер. споживання: --.--");
-    else lv_label_set_text_fmt(lbl_forecast_row2, "Сер. споживання: %.2f", st.avg_cons);
-    if(isnan(st.avg_gen)) lv_label_set_text(lbl_forecast_row3, "Сер. генерація СЕС: --.--");
-    else lv_label_set_text_fmt(lbl_forecast_row3, "Сер. генерація СЕС: %.2f", st.avg_gen);
+    if(isnan(st.forecast_today)) lv_label_set_text(lbl_forecast_today_val, "--.--");
+    else lv_label_set_text_fmt(lbl_forecast_today_val, "%.2f", st.forecast_today);
+    if(isnan(st.forecast_tomorrow)) lv_label_set_text(lbl_forecast_tomorrow_val, "--.--");
+    else lv_label_set_text_fmt(lbl_forecast_tomorrow_val, "%.2f", st.forecast_tomorrow);
+    if(isnan(st.forecast_total)) lv_label_set_text(lbl_forecast_row2_val, "--");
+    else lv_label_set_text_fmt(lbl_forecast_row2_val, "%.1f кВ·год", st.forecast_total);
 }
 
 /* ---------- inverter values ---------- */
@@ -4344,13 +4380,13 @@ static void ui_update_inverter(void)
     if(st.inv_warning_details[0] && strcmp(st.inv_warning_details, "unknown") != 0) lv_label_set_text(lbl_inv_warning_details, st.inv_warning_details);
     else lv_label_set_text(lbl_inv_warning_details, "Все працює стабільно");
 
-    if(isnan(st.inv_pv1_power)) lv_label_set_text(lbl_inv_pv1_power, "PV1: -- Вт");
-    else if(fabsf(st.inv_pv1_power) >= 1000.0f) lv_label_set_text_fmt(lbl_inv_pv1_power, "PV1: %.2f кВт", st.inv_pv1_power / 1000.0f);
-    else lv_label_set_text_fmt(lbl_inv_pv1_power, "PV1: %.0f Вт", st.inv_pv1_power);
+    if(isnan(st.inv_pv1_power)) lv_label_set_text(lbl_inv_pv1_power, "-- Вт");
+    else if(fabsf(st.inv_pv1_power) >= 1000.0f) lv_label_set_text_fmt(lbl_inv_pv1_power, "%.2f кВт", st.inv_pv1_power / 1000.0f);
+    else lv_label_set_text_fmt(lbl_inv_pv1_power, "%.0f Вт", st.inv_pv1_power);
 
-    if(isnan(st.inv_pv2_power)) lv_label_set_text(lbl_inv_pv2_power, "PV2: -- Вт");
-    else if(fabsf(st.inv_pv2_power) >= 1000.0f) lv_label_set_text_fmt(lbl_inv_pv2_power, "PV2: %.2f кВт", st.inv_pv2_power / 1000.0f);
-    else lv_label_set_text_fmt(lbl_inv_pv2_power, "PV2: %.0f Вт", st.inv_pv2_power);
+    if(isnan(st.inv_pv2_power)) lv_label_set_text(lbl_inv_pv2_power, "-- Вт");
+    else if(fabsf(st.inv_pv2_power) >= 1000.0f) lv_label_set_text_fmt(lbl_inv_pv2_power, "%.2f кВт", st.inv_pv2_power / 1000.0f);
+    else lv_label_set_text_fmt(lbl_inv_pv2_power, "%.0f Вт", st.inv_pv2_power);
 
     if(isnan(st.inv_pv1_voltage)) lv_label_set_text(lbl_inv_pv1_voltage, "-- В");
     else lv_label_set_text_fmt(lbl_inv_pv1_voltage, "%.1f В", st.inv_pv1_voltage);
@@ -4363,6 +4399,35 @@ static void ui_update_inverter(void)
     else lv_label_set_text_fmt(lbl_inv_pv1_gen_day, "%.1f кВт", st.inv_pv1_gen_day);
     if(isnan(st.inv_pv2_gen_day)) lv_label_set_text(lbl_inv_pv2_gen_day, "-- кВт");
     else lv_label_set_text_fmt(lbl_inv_pv2_gen_day, "%.1f кВт", st.inv_pv2_gen_day);
+
+    if(lbl_inv_out_icon) {
+        const char * icon = "\U000F0D3E";
+        if(strcmp(st.inv_output_priority, "PV-Battery-Utility") == 0) icon = "\U000F1901";
+        lv_label_set_text(lbl_inv_out_icon, icon);
+    }
+    if(lbl_inv_out_val) {
+        if(st.inv_output_priority[0] && strcmp(st.inv_output_priority, "unknown") != 0)
+            lv_label_set_text(lbl_inv_out_val, st.inv_output_priority);
+        else lv_label_set_text(lbl_inv_out_val, "--");
+    }
+    if(lbl_inv_chg_icon) lv_label_set_text(lbl_inv_chg_icon, "\U000F05F1");
+    if(lbl_inv_chg_val) {
+        if(st.inv_charge_priority[0] && strcmp(st.inv_charge_priority, "unknown") != 0)
+            lv_label_set_text(lbl_inv_chg_val, st.inv_charge_priority);
+        else lv_label_set_text(lbl_inv_chg_val, "--");
+    }
+    if(lbl_inv_temp_inv) {
+        if(isnan(st.inv_temp_inverter)) lv_label_set_text(lbl_inv_temp_inv, "-- °C");
+        else lv_label_set_text_fmt(lbl_inv_temp_inv, "%.1f °C", st.inv_temp_inverter);
+    }
+    if(lbl_inv_temp_pv) {
+        if(isnan(st.inv_temp_pv)) lv_label_set_text(lbl_inv_temp_pv, "-- °C");
+        else lv_label_set_text_fmt(lbl_inv_temp_pv, "%.1f °C", st.inv_temp_pv);
+    }
+    if(lbl_inv_temp_dcdc) {
+        if(isnan(st.inv_temp_dcdc)) lv_label_set_text(lbl_inv_temp_dcdc, "-- °C");
+        else lv_label_set_text_fmt(lbl_inv_temp_dcdc, "%.1f °C", st.inv_temp_dcdc);
+    }
 }
 
 /* ---------- HA overlay fetchers ---------- */
@@ -4395,8 +4460,7 @@ static void ha_refresh_home(void)
     if(ha_fetch_key("monthly_energy", s, sizeof s)) st.monthly_energy = val_or_nan(s);
     if(ha_fetch_key("forecast_today", s, sizeof s)) st.forecast_today = val_or_nan(s);
     if(ha_fetch_key("forecast_tomorrow", s, sizeof s)) st.forecast_tomorrow = val_or_nan(s);
-    if(ha_fetch_key("avg_cons", s, sizeof s)) st.avg_cons = val_or_nan(s);
-    if(ha_fetch_key("avg_gen", s, sizeof s)) st.avg_gen = val_or_nan(s);
+    if(ha_fetch_key("forecast_total", s, sizeof s)) st.forecast_total = val_or_nan(s);
 }
 
 static void ha_refresh_inv(void)
@@ -4405,6 +4469,8 @@ static void ha_refresh_inv(void)
     char s[300];
     if(ha_fetch_key("inv_site_mode", s, sizeof s)) strncpy(st.inv_site_mode, s, sizeof st.inv_site_mode - 1);
     if(ha_fetch_key("inv_power_flow", s, sizeof s)) strncpy(st.inv_power_flow, s, sizeof st.inv_power_flow - 1);
+    if(ha_fetch_key("inv_output_priority", s, sizeof s)) strncpy(st.inv_output_priority, s, sizeof st.inv_output_priority - 1);
+    if(ha_fetch_key("inv_charge_priority", s, sizeof s)) strncpy(st.inv_charge_priority, s, sizeof st.inv_charge_priority - 1);
     if(ha_fetch_key("inv_alarm_context", s, sizeof s)) strncpy(st.inv_alarm_context, s, sizeof st.inv_alarm_context - 1);
     if(ha_fetch_key("inv_warning_details", s, sizeof s)) strncpy(st.inv_warning_details, s, sizeof st.inv_warning_details - 1);
     if(ha_fetch_key("inv_pv1_power", s, sizeof s)) st.inv_pv1_power = val_or_nan(s);
@@ -4414,6 +4480,9 @@ static void ha_refresh_inv(void)
     if(ha_fetch_key("inv_pv_gen_day", s, sizeof s)) st.inv_pv_gen_day = val_or_nan(s);
     if(ha_fetch_key("inv_pv1_gen_day", s, sizeof s)) st.inv_pv1_gen_day = val_or_nan(s);
     if(ha_fetch_key("inv_pv2_gen_day", s, sizeof s)) st.inv_pv2_gen_day = val_or_nan(s);
+    if(ha_fetch_key("inv_temp_inverter", s, sizeof s)) st.inv_temp_inverter = val_or_nan(s);
+    if(ha_fetch_key("inv_temp_pv", s, sizeof s)) st.inv_temp_pv = val_or_nan(s);
+    if(ha_fetch_key("inv_temp_dcdc", s, sizeof s)) st.inv_temp_dcdc = val_or_nan(s);
 }
 
 /* ---------- build overlays ---------- */
@@ -4563,8 +4632,8 @@ static void ui_update_house_weather(void)
 static void ui_update_house_energy(void)
 {
     if(!h_en_today_lbl) return;
-    if(isnan(h_en_today)) lv_label_set_text(h_en_today_lbl, "Сьогодні: -- кВт·год");
-    else lv_label_set_text_fmt(h_en_today_lbl, "Сьогодні: %.1f кВт·год", h_en_today);
+    if(isnan(h_en_today)) lv_label_set_text(h_en_today_val, "-- кВт·год");
+    else lv_label_set_text_fmt(h_en_today_val, "%.1f кВт·год", h_en_today);
     const int ptop = 78, pbot = 206, px = 48, pw = 384;
     const int ph = pbot - ptop;
     if(!h_en_hist_valid) {
@@ -4636,22 +4705,98 @@ static const char * curtain_state_text(void)
     return curtain_state;
 }
 
-static void curtain_apply_panels(lv_obj_t * left, lv_obj_t * right, int inner_w, int inner_h, int pos)
+/* lower-case wording for the one-line curtain status */
+static const char * curtain_status_word(void)
+{
+    if(strcmp(curtain_state, "open") == 0) return "відчинені";
+    if(strcmp(curtain_state, "closed") == 0) return "зачинені";
+    if(strcmp(curtain_state, "opening") == 0) return "відчиняються";
+    if(strcmp(curtain_state, "closing") == 0) return "зачиняються";
+    if(!curtain_state[0] || strcmp(curtain_state, "—") == 0 ||
+       strcmp(curtain_state, "unavailable") == 0 || strcmp(curtain_state, "unknown") == 0)
+        return "немає даних";
+    return curtain_state;
+}
+
+static void curtain_canvas_draw(lv_obj_t * canvas, int maxw, int ph, int pw, bool left, int pos)
+{
+    if(!canvas || maxw <= 0 || ph <= 0) return;
+    if(pw < 1) pw = 1;
+    if(pw > maxw) pw = maxw;
+
+    lv_canvas_fill_bg(canvas, lv_color_black(), LV_OPA_TRANSP);
+    int midy = ph / 2;
+    float half_h = (ph > 1) ? (float)(ph - 1) / 2.0f : 1.0f;
+    for(int y = 0; y < ph; y++) {
+        float t = 1.0f - fabsf((float)y - half_h) / (half_h + 0.0001f);
+        int pinch = pos >= 80 ? (int)(pw * 0.12f * t) : 0;
+        if(pinch > pw / 2 - 1) pinch = pw / 2 - 1;
+        if(pinch < 0) pinch = 0;
+        int x0 = left ? pinch : maxw - pw + pinch;
+        int x1 = left ? pw - pinch : maxw - pinch;
+        if(x0 < 0) x0 = 0;
+        if(x1 > maxw) x1 = maxw;
+        for(int x = x0; x < x1; x++) {
+            int local = left ? x : (maxw - 1 - x);
+            if(local < 0) local = 0;
+            if(local >= pw) local = pw - 1;
+            int fold = local % 8;
+            bool dark = local < pw / 2;
+            lv_color_t col;
+            if(pos >= 80 && abs(y - midy) <= 4) {
+                col = lv_color_hex(0x475569);
+            } else if(y < 6 && (local % 10) < 2) {
+                col = lv_color_hex(0x2F3B47);
+            } else if(y >= ph - 4 && ((local / 5) % 2 == 0)) {
+                col = dark ? lv_color_hex(0x4A5A6B) : lv_color_hex(0xB6C3D1);
+            } else if(dark) {
+                if(fold < 2) col = lv_color_hex(0x3E4C59);
+                else if(fold == 5 || fold == 6) col = lv_color_hex(0x788896);
+                else col = lv_color_hex(0x5B6B7C);
+            } else {
+                if(fold < 2) col = lv_color_hex(0x94A3B8);
+                else if(fold == 5 || fold == 6) col = lv_color_hex(0xE2E8F0);
+                else col = lv_color_hex(0xCBD5E1);
+            }
+            lv_canvas_set_px(canvas, x, y, col, LV_OPA_COVER);
+        }
+    }
+    lv_obj_invalidate(canvas);
+}
+
+static void curtain_apply_panels(lv_obj_t * left, lv_obj_t * right,
+                                 lv_obj_t * tie_l, lv_obj_t * tie_r,
+                                 int span_w, int panel_h, int left_x, int top, int pos)
 {
     if(!left || !right) return;
     if(pos < 0) pos = 0;
     if(pos > 100) pos = 100;
-    int maxw = inner_w / 2;
+    int maxw = span_w / 2;
     if(maxw < 6) maxw = 6;
-    int minw = inner_w > 100 ? 16 : 8;
+    int minw = span_w >= 120 ? span_w * 12 / 100 : (span_w >= 60 ? 8 : 6);
+    if(minw < 6) minw = 6;
     if(minw > maxw) minw = maxw;
-    int pw = minw + ((maxw - minw) * (100 - pos)) / 100;
+    int pw;
+    if(pos <= 25) {
+        pw = maxw - (maxw / 4) * pos / 25;                 /* 0% max -> 25% = 75% of half */
+    } else if(pos <= 50) {
+        pw = maxw * 3 / 4 - (maxw / 4) * (pos - 25) / 25;  /* 25% -> 50% = half */
+    } else {
+        pw = maxw / 2 - ((maxw / 2 - minw) * (pos - 50)) / 50; /* 50% -> open = minw */
+    }
     if(pw < minw) pw = minw;
     if(pw > maxw) pw = maxw;
-    lv_obj_set_pos(left, 4, 4);
-    lv_obj_set_size(left, pw, inner_h);
-    lv_obj_set_pos(right, 4 + inner_w - pw, 4);
-    lv_obj_set_size(right, pw, inner_h);
+
+    /* canvases keep their full width so the hourglass shape can be redrawn cheaply */
+    lv_obj_set_pos(left, left_x, top);
+    lv_obj_set_size(left, maxw, panel_h);
+    lv_obj_set_pos(right, left_x + span_w - maxw, top);
+    lv_obj_set_size(right, maxw, panel_h);
+    curtain_canvas_draw(left, maxw, panel_h, pw, true, pos);
+    curtain_canvas_draw(right, maxw, panel_h, pw, false, pos);
+
+    if(tie_l) lv_obj_add_flag(tie_l, LV_OBJ_FLAG_HIDDEN);
+    if(tie_r) lv_obj_add_flag(tie_r, LV_OBJ_FLAG_HIDDEN);
 }
 
 static lv_obj_t * curtain_blob(lv_obj_t * parent, int x, int y, int w, int h, uint32_t color, int radius)
@@ -4702,34 +4847,94 @@ static void curtain_scene_apply(curtain_scene_t * s, bool day)
 
 static void curtain_make_cloud(lv_obj_t * parent, int x, int y, int cw, int ch, lv_obj_t * out[3])
 {
-    out[0] = curtain_blob(parent, x, y, cw, ch, 0xF4FBFF, ch / 2);
-    out[1] = curtain_blob(parent, x + cw / 5, y - ch / 2, cw * 3 / 5, ch * 3 / 2, 0xF4FBFF, ch / 2);
-    out[2] = curtain_blob(parent, x + cw * 2 / 3, y - ch / 4, cw / 3, ch, 0xF4FBFF, ch / 2);
+    out[0] = curtain_blob(parent, x, y, cw, ch, 0xFFFFFF, ch / 2);
+    out[1] = curtain_blob(parent, x + cw / 6, y - ch / 2, cw * 3 / 5, ch * 3 / 2, 0xFFFFFF, ch / 2);
+    out[2] = curtain_blob(parent, x + cw * 2 / 3, y - ch / 4, cw / 3, ch, 0xFFFFFF, ch / 2);
+    for(int i = 0; i < 3; i++) {
+        if(!out[i]) continue;
+        lv_obj_set_style_bg_grad_color(out[i], lv_color_hex(0xDCEEF9), 0);
+        lv_obj_set_style_bg_grad_dir(out[i], LV_GRAD_DIR_VER, 0);
+        lv_obj_set_style_shadow_width(out[i], 4, 0);
+        lv_obj_set_style_shadow_color(out[i], lv_color_hex(0x3C648C), 0);
+        lv_obj_set_style_shadow_opa(out[i], 35, 0);
+        lv_obj_set_style_shadow_offset_y(out[i], 1, 0);
+    }
+}
+
+static void curtain_glass_draw_cb(lv_event_t * e)
+{
+    lv_obj_t * glass = lv_event_get_user_data(e);
+    lv_layer_t * layer = lv_event_get_layer(e);
+    if(!glass || !layer) return;
+    lv_area_t a;
+    lv_obj_get_coords(glass, &a);
+    int w = a.x2 - a.x1 + 1;
+    int h = a.y2 - a.y1 + 1;
+    assist_draw_line(layer, a.x1 + w * 13 / 100, a.y1 + h * 8 / 100,
+                     a.x1 + w * 42 / 100, a.y1 + h * 96 / 100,
+                     10, lv_color_hex(0xFFFFFF), 46);
+    assist_draw_line(layer, a.x1 + w * 46 / 100, a.y1 + h * 3 / 100,
+                     a.x1 + w * 76 / 100, a.y1 + h * 92 / 100,
+                     7, lv_color_hex(0xFFFFFF), 58);
 }
 
 static lv_obj_t * curtain_make_window(lv_obj_t * parent, int x, int y, int w, int h, curtain_scene_t * scene)
 {
     if(!scene) return NULL;
     memset(scene, 0, sizeof *scene);
-    int iw = w - 8, ih = h - 8;
 
+    /* the window itself is narrower than the curtains: panels overhang its edges */
+    int inset = w >= 200 ? 24 : 6;
+    int frame_x = x + inset;
+    int frame_w = w - inset * 2;
+    int frame_y = y + 8;
+    int frame_h = h - 8;
+    int iw = frame_w - 12;
+    int ih = frame_h - 24;
+    int top = 12;
+    int panel_left = x + 4;
+    int span_w = w - 8;
+    int panel_top = y + 12;
+    int panel_h = h - 4;
+    scene->span_w = span_w;
+    scene->panel_h = panel_h;
+    scene->panel_left = panel_left;
+    scene->panel_top = panel_top;
+
+    /* white two-pane window, metal rod and ball finials from the reference */
     lv_obj_t * frame = lv_obj_create(parent);
-    lv_obj_set_pos(frame, x, y);
-    lv_obj_set_size(frame, w, h);
-    lv_obj_set_style_radius(frame, 9, 0);
-    lv_obj_set_style_bg_color(frame, lv_color_hex(0x182630), 0);
+    lv_obj_set_pos(frame, frame_x, frame_y);
+    lv_obj_set_size(frame, frame_w, frame_h);
+    lv_obj_set_style_radius(frame, 7, 0);
+    lv_obj_set_style_bg_color(frame, lv_color_hex(0xF7F9FB), 0);
     lv_obj_set_style_bg_opa(frame, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_color(frame, lv_color_hex(0x8A99A8), 0);
+    lv_obj_set_style_border_color(frame, lv_color_hex(0xC2CCD6), 0);
     lv_obj_set_style_border_width(frame, 2, 0);
-    lv_obj_set_style_shadow_width(frame, 0, 0);
+    lv_obj_set_style_shadow_width(frame, 14, 0);
+    lv_obj_set_style_shadow_color(frame, lv_color_hex(0x000000), 0);
+    lv_obj_set_style_shadow_opa(frame, 42, 0);
+    lv_obj_set_style_shadow_offset_y(frame, 4, 0);
     lv_obj_set_style_pad_all(frame, 0, 0);
     lv_obj_remove_flag(frame, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_remove_flag(frame, LV_OBJ_FLAG_CLICKABLE);
 
+    lv_obj_t * rod = curtain_blob(parent, x - 6, y - 2, w + 12, 7, 0xCBD5E1, 3);
+    lv_obj_set_style_bg_grad_color(rod, lv_color_hex(0x475569), 0);
+    lv_obj_set_style_bg_grad_dir(rod, LV_GRAD_DIR_VER, 0);
+    lv_obj_t * ball_l = curtain_blob(parent, x - 12, y - 5, 11, 11, 0xDCE5ED, LV_RADIUS_CIRCLE);
+    lv_obj_set_style_bg_grad_color(ball_l, lv_color_hex(0x5D6C7C), 0);
+    lv_obj_set_style_bg_grad_dir(ball_l, LV_GRAD_DIR_VER, 0);
+    lv_obj_t * ball_r = curtain_blob(parent, x + w + 2, y - 5, 11, 11, 0xDCE5ED, LV_RADIUS_CIRCLE);
+    lv_obj_set_style_bg_grad_color(ball_r, lv_color_hex(0x5D6C7C), 0);
+    lv_obj_set_style_bg_grad_dir(ball_r, LV_GRAD_DIR_VER, 0);
+    lv_obj_t * sill = curtain_blob(parent, frame_x - 4, y + h - 4, frame_w + 8, 8, 0xE8EEF4, 3);
+    lv_obj_set_style_bg_grad_color(sill, lv_color_hex(0xB9C5D1), 0);
+    lv_obj_set_style_bg_grad_dir(sill, LV_GRAD_DIR_VER, 0);
+
     lv_obj_t * glass = lv_obj_create(frame);
-    lv_obj_set_pos(glass, 4, 4);
+    lv_obj_set_pos(glass, 6, top);
     lv_obj_set_size(glass, iw, ih);
-    lv_obj_set_style_radius(glass, 5, 0);
+    lv_obj_set_style_radius(glass, 3, 0);
     lv_obj_set_style_bg_color(glass, lv_color_hex(0x87CEEB), 0);
     lv_obj_set_style_bg_grad_color(glass, lv_color_hex(0xD8F3FF), 0);
     lv_obj_set_style_bg_grad_dir(glass, LV_GRAD_DIR_VER, 0);
@@ -4739,34 +4944,35 @@ static lv_obj_t * curtain_make_window(lv_obj_t * parent, int x, int y, int w, in
     lv_obj_remove_flag(glass, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_remove_flag(glass, LV_OBJ_FLAG_CLICKABLE);
     scene->glass = glass;
+    lv_obj_add_event_cb(glass, curtain_glass_draw_cb, LV_EVENT_DRAW_MAIN_END, glass);
 
     /* day: sun with four rays + two clouds; night: moon with craters + stars */
-    int sun_sz = iw >= 150 ? 32 : (iw >= 70 ? 18 : 7);
+    int sun_sz = iw >= 150 ? 30 : (iw >= 70 ? 16 : 6);
     if(sun_sz < 4) sun_sz = 4;
-    int sx = iw * 20 / 100;
-    int sy = ih * 13 / 100;
-    if(sx < sun_sz / 2 + 6) sx = sun_sz / 2 + 6;
+    int sx = iw * 16 / 100;
+    int sy = ih * 14 / 100;
+    if(sx < sun_sz / 2 + 5) sx = sun_sz / 2 + 5;
     if(sy < sun_sz / 2 + 4) sy = sun_sz / 2 + 4;
-    scene->sun = curtain_blob(glass, sx, sy, sun_sz, sun_sz, 0xFFD166, LV_RADIUS_CIRCLE);
-    int ray_len = sun_sz / 2;
-    int ray_thick = iw >= 150 ? 2 : 1;
-    scene->sun_ray[0] = curtain_blob(glass, sx - ray_len - 4, sy + sun_sz / 2, ray_len, ray_thick, 0xFFD166, 1);
-    scene->sun_ray[1] = curtain_blob(glass, sx + sun_sz + 4, sy + sun_sz / 2, ray_len, ray_thick, 0xFFD166, 1);
-    scene->sun_ray[2] = curtain_blob(glass, sx + sun_sz / 2, sy - ray_len - 4, ray_thick, ray_len, 0xFFD166, 1);
-    scene->sun_ray[3] = curtain_blob(glass, sx + sun_sz / 2, sy + sun_sz + 4, ray_thick, ray_len, 0xFFD166, 1);
+    scene->sun = curtain_blob(glass, sx, sy, sun_sz, sun_sz, 0xFFF3B0, LV_RADIUS_CIRCLE);
+    lv_obj_set_style_bg_grad_color(scene->sun, lv_color_hex(0xEAB308), 0);
+    lv_obj_set_style_bg_grad_dir(scene->sun, LV_GRAD_DIR_VER, 0);
+    lv_obj_set_style_shadow_width(scene->sun, sun_sz / 2 + 8, 0);
+    lv_obj_set_style_shadow_color(scene->sun, lv_color_hex(0xFFD166), 0);
+    lv_obj_set_style_shadow_opa(scene->sun, 70, 0);
+    lv_obj_set_style_shadow_offset_y(scene->sun, 0, 0);
 
-    int cw = iw * 25 / 100;
-    int ch = ih * 7 / 100;
+    int cw = iw * 24 / 100;
+    int ch = ih * 8 / 100;
     if(cw < 10) cw = 10;
     if(ch < 3) ch = 3;
-    curtain_make_cloud(glass, iw * 53 / 100, ih * 21 / 100, cw, ch, &scene->cloud[0]);
-    cw = iw * 18 / 100;
-    ch = ih * 5 / 100;
+    curtain_make_cloud(glass, iw * 54 / 100, ih * 22 / 100, cw, ch, &scene->cloud[0]);
+    cw = iw * 17 / 100;
+    ch = ih * 6 / 100;
     if(cw < 8) cw = 8;
     if(ch < 2) ch = 2;
-    curtain_make_cloud(glass, iw * 6 / 100, ih * 40 / 100, cw, ch, &scene->cloud[3]);
+    curtain_make_cloud(glass, iw * 30 / 100, ih * 58 / 100, cw, ch, &scene->cloud[3]);
 
-    int moon_sz = iw >= 150 ? 30 : 7;
+    int moon_sz = iw >= 150 ? 28 : 7;
     if(moon_sz < 5) moon_sz = 5;
     int mx = iw - moon_sz - 10;
     if(mx < 4) mx = 4;
@@ -4789,86 +4995,79 @@ static lv_obj_t * curtain_make_window(lv_obj_t * parent, int x, int y, int w, in
         scene->star[i] = curtain_blob(glass, stx, sty, ss, ss, 0xE8F0FF, LV_RADIUS_CIRCLE);
     }
 
-    lv_obj_t * mull_v = lv_obj_create(frame);
-    lv_obj_set_pos(mull_v, w / 2 - 1, 4);
-    lv_obj_set_size(mull_v, 2, ih);
-    lv_obj_set_style_radius(mull_v, 0, 0);
-    lv_obj_set_style_bg_color(mull_v, lv_color_hex(0x66788A), 0);
-    lv_obj_set_style_bg_opa(mull_v, 180, 0);
-    lv_obj_set_style_border_width(mull_v, 0, 0);
-    lv_obj_remove_flag(mull_v, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_remove_flag(mull_v, LV_OBJ_FLAG_CLICKABLE);
+    /* two vertical glass panes; the left leaf is one third of the window */
+    int mull_x = 6 + iw / 3 - 2;
+    curtain_blob(frame, mull_x, top, 4, ih, 0xE2E7EC, 1);
 
-    lv_obj_t * mull_h = lv_obj_create(frame);
-    lv_obj_set_pos(mull_h, 4, h / 2 - 1);
-    lv_obj_set_size(mull_h, iw, 2);
-    lv_obj_set_style_radius(mull_h, 0, 0);
-    lv_obj_set_style_bg_color(mull_h, lv_color_hex(0x66788A), 0);
-    lv_obj_set_style_bg_opa(mull_h, 150, 0);
-    lv_obj_set_style_border_width(mull_h, 0, 0);
-    lv_obj_remove_flag(mull_h, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_remove_flag(mull_h, LV_OBJ_FLAG_CLICKABLE);
-
-    scene->left = lv_obj_create(frame);
-    scene->right = lv_obj_create(frame);
-    lv_obj_set_style_radius(scene->left, 5, 0);
-    lv_obj_set_style_radius(scene->right, 5, 0);
-    lv_obj_set_style_bg_color(scene->left, lv_color_hex(0x3B82F6), 0);
-    lv_obj_set_style_bg_color(scene->right, lv_color_hex(0x2563C9), 0);
-    lv_obj_set_style_bg_opa(scene->left, LV_OPA_COVER, 0);
-    lv_obj_set_style_bg_opa(scene->right, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_width(scene->left, 0, 0);
-    lv_obj_set_style_border_width(scene->right, 0, 0);
-    lv_obj_set_style_shadow_width(scene->left, 0, 0);
-    lv_obj_set_style_shadow_width(scene->right, 0, 0);
-    lv_obj_set_style_pad_all(scene->left, 0, 0);
-    lv_obj_set_style_pad_all(scene->right, 0, 0);
-    lv_obj_remove_flag(scene->left, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_remove_flag(scene->right, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_remove_flag(scene->left, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_remove_flag(scene->right, LV_OBJ_FLAG_CLICKABLE);
-    /* horizontal folds make the two side curtains read as fabric, not solid bars */
-    lv_obj_t * sides[2] = {scene->left, scene->right};
+    /* fabric panels are canvases: exact two-tone shape, pleats and tied hourglass */
+    int maxw = span_w / 2;
+    if(maxw < 6) maxw = 6;
     for(int s = 0; s < 2; s++) {
-        for(int k = 1; k <= 3; k++) {
-            lv_obj_t * fold = lv_obj_create(sides[s]);
-            lv_obj_set_pos(fold, 0, 6 + (h - 20) * k / 4);
-            lv_obj_set_width(fold, LV_PCT(100));
-            lv_obj_set_height(fold, 2);
-            lv_obj_set_style_bg_color(fold, lv_color_hex(0x1B4C86), 0);
-            lv_obj_set_style_bg_opa(fold, 150, 0);
-            lv_obj_set_style_border_width(fold, 0, 0);
-            lv_obj_set_style_radius(fold, 1, 0);
-            lv_obj_set_style_pad_all(fold, 0, 0);
-            lv_obj_remove_flag(fold, LV_OBJ_FLAG_SCROLLABLE);
-            lv_obj_remove_flag(fold, LV_OBJ_FLAG_CLICKABLE);
-        }
+        lv_obj_t * panel = lv_canvas_create(parent);
+        if(s == 0) scene->left = panel; else scene->right = panel;
+        lv_draw_buf_t * db = lv_draw_buf_create(maxw, panel_h, LV_COLOR_FORMAT_ARGB8888, 0);
+        if(db) lv_canvas_set_draw_buf(panel, db);
+        lv_obj_set_style_bg_opa(panel, LV_OPA_TRANSP, 0);
+        lv_obj_set_style_border_width(panel, 0, 0);
+        lv_obj_set_style_shadow_width(panel, 0, 0);
+        lv_obj_set_style_radius(panel, 0, 0);
+        lv_obj_set_style_pad_all(panel, 0, 0);
+        lv_obj_remove_flag(panel, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_remove_flag(panel, LV_OBJ_FLAG_CLICKABLE);
+        scene->tie[s] = NULL;
     }
-    curtain_apply_panels(scene->left, scene->right, iw, ih, curtain_pos < 0 ? 0 : curtain_pos);
+
+    curtain_apply_panels(scene->left, scene->right, scene->tie[0], scene->tie[1],
+                         scene->span_w, scene->panel_h, scene->panel_left, scene->panel_top,
+                         curtain_pos < 0 ? 0 : curtain_pos);
     curtain_scene_apply(scene, curtain_is_day());
     return frame;
 }
+static void curtain_make_icon(lv_obj_t * parent, int x, int y, int size)
+{
+    if(size < 20) size = 20;
+    lv_obj_t * frame = lv_obj_create(parent);
+    lv_obj_set_pos(frame, x, y);
+    lv_obj_set_size(frame, size, size);
+    lv_obj_set_style_radius(frame, 6, 0);
+    lv_obj_set_style_bg_color(frame, lv_color_hex(0xF7F9FB), 0);
+    lv_obj_set_style_bg_opa(frame, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_color(frame, lv_color_hex(0xC2CCD6), 0);
+    lv_obj_set_style_border_width(frame, 2, 0);
+    lv_obj_set_style_shadow_width(frame, 0, 0);
+    lv_obj_set_style_pad_all(frame, 0, 0);
+    lv_obj_remove_flag(frame, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_remove_flag(frame, LV_OBJ_FLAG_CLICKABLE);
+
+    curtain_blob(frame, 4, 4, size - 8, size - 8, 0xBFE3F7, 2);
+    curtain_blob(frame, 4 + (size - 8) / 3 - 1, 4, 2, size - 8, 0xE2E8F0, 1);
+    int cw = size * 20 / 100;
+    if(cw < 6) cw = 6;
+    curtain_blob(frame, 3, 4, cw, size - 8, 0x5B6B7C, 2);
+    curtain_blob(frame, size - 3 - cw, 4, cw, size - 8, 0x5B6B7C, 2);
+}
+
 static void ui_update_curtain(void)
 {
-    int pos = curtain_pos < 0 ? 0 : curtain_pos;
-    const char * st = curtain_state_text();
+    int pos = curtain_preview_pos >= 0 ? curtain_preview_pos : (curtain_pos < 0 ? 0 : curtain_pos);
+    const char * st = curtain_preview_pos >= 0 ? (pos > 0 ? "відчинені" : "зачинені") : curtain_status_word();
     if(h_curtain_status) {
-        lv_label_set_text_fmt(h_curtain_status, "%s · %d%%", st, pos);
+        lv_label_set_text_fmt(h_curtain_status, "%s · %d%%", curtain_state_text(), pos);
         lv_obj_set_style_text_color(h_curtain_status,
             lv_color_hex(strcmp(curtain_state, "open") == 0 ? COL_BLUE : COL_GRAY_TEXT), 0);
     }
-    if(curtain_state_lbl) lv_label_set_text(curtain_state_lbl, st);
-    if(curtain_pct_lbl) {
-        lv_label_set_text_fmt(curtain_pct_lbl, "%d%%", pos);
-        lv_obj_set_style_text_color(curtain_pct_lbl, lv_color_hex(is_dark ? COL_WHITE : COL_BLACK), 0);
+    if(curtain_title_lbl) {
+        lv_label_set_text_fmt(curtain_title_lbl, "Штори у вітальні · %s · %d%%", st, pos);
+        lv_obj_set_style_text_color(curtain_title_lbl, lv_color_hex(COL_WHITE), 0);
+    }
     if(curtain_open_icon) lv_obj_set_style_text_color(curtain_open_icon, lv_color_hex(is_dark ? COL_BLUE : COL_BLACK), 0);
     if(curtain_close_icon) lv_obj_set_style_text_color(curtain_close_icon, lv_color_hex(is_dark ? COL_BLUE : COL_BLACK), 0);
-    }
     bool day = curtain_is_day();
-    curtain_scene_apply(&h_curtain_scene, day);
     curtain_scene_apply(&curtain_scene, day);
-    curtain_apply_panels(h_curtain_scene.left, h_curtain_scene.right, 36, 52, pos);
-    curtain_apply_panels(curtain_scene.left, curtain_scene.right, 264, 232, pos);
+    curtain_apply_panels(curtain_scene.left, curtain_scene.right,
+                         curtain_scene.tie[0], curtain_scene.tie[1],
+                         curtain_scene.span_w, curtain_scene.panel_h,
+                         curtain_scene.panel_left, curtain_scene.panel_top, pos);
 }
 
 static void house_mode_button_style(int i, bool active)
@@ -5181,36 +5380,17 @@ static void build_curtain_overlay(lv_obj_t * scr)
 {
     curtain_overlay = overlay_base(scr);
     overlay_back_bar(curtain_overlay, "Назад", &curtain_back_btn_lbl);
-    lbl_curtain_title = mk_label(curtain_overlay, f_label, COL_WHITE, "Штори");
-    lv_obj_align(lbl_curtain_title, LV_ALIGN_TOP_MID, 0, 13);
-
-    lv_obj_t * scene = ov_card(curtain_overlay, 8, 100, 464, 360);
+    lv_obj_t * scene = ov_card(curtain_overlay, 8, 60, 464, 360);
     h_home_card(scene);
-    lv_obj_t * scene_title = mk_label(scene, f_label, COL_WHITE, "Штори у вітальні");
-    lv_obj_set_pos(scene_title, 18, 10);
-    curtain_make_window(scene, 96, 48, 272, 240, &curtain_scene);
+    curtain_title_lbl = mk_label(scene, f_assist_sub, COL_WHITE,
+                                 "Штори у вітальні · зачинені · 0%");
+    lv_obj_set_pos(curtain_title_lbl, 8, 10);
+    lv_obj_set_width(curtain_title_lbl, 448);
+    lv_label_set_long_mode(curtain_title_lbl, LV_LABEL_LONG_CLIP);
+    curtain_make_window(scene, 72, 48, 320, 216, &curtain_scene);
 
-    curtain_state_lbl = mk_label(scene, f_label, COL_BLUE, "—");
-    lv_obj_set_pos(curtain_state_lbl, 18, 298);
-    lv_obj_set_width(curtain_state_lbl, 300);
-    lv_obj_set_style_text_color(curtain_state_lbl, lv_color_hex(COL_BLUE), 0);
-    curtain_pct_lbl = mk_label(scene, f_value, COL_WHITE, "0%");
-    lv_obj_set_pos(curtain_pct_lbl, 356, 286);
-    lv_obj_set_width(curtain_pct_lbl, 92);
-    lv_obj_set_style_text_align(curtain_pct_lbl, LV_TEXT_ALIGN_RIGHT, 0);
-
-    lv_obj_t * info = ov_card(curtain_overlay, 8, 476, 464, 108);
-    h_home_card(info);
-    lv_obj_t * info_title = mk_label(info, f_state, COL_WHITE, "Позиція штори в Home Assistant");
-    lv_obj_set_pos(info_title, 16, 12);
-    lv_obj_t * info_hint = mk_label(info, f_state, COL_GRAY_TEXT,
-                                    "Відкрита — 100%, закрита — 0%. Вікно показує реальну позицію.");
-    lv_obj_set_pos(info_hint, 16, 40);
-    lv_obj_set_width(info_hint, 430);
-    lv_label_set_long_mode(info_hint, LV_LABEL_LONG_WRAP);
-
-    curtain_open_icon = curtain_action_btn(curtain_overlay, 8, 606, 224, 78, "\uEC1E", "Відкрити", curtain_open_cb);
-    curtain_close_icon = curtain_action_btn(curtain_overlay, 248, 606, 224, 78, "\uEC1D", "Закрити", curtain_close_cb);
+    curtain_open_icon = curtain_action_btn(scene, 4, 280, 224, 66, "\uEC1E", "Відкрити", curtain_open_cb);
+    curtain_close_icon = curtain_action_btn(scene, 236, 280, 224, 66, "\uEC1D", "Закрити", curtain_close_cb);
 
     close_curtain_timer = lv_timer_create(close_timer_cb, 15000, curtain_overlay);
     lv_timer_pause(close_curtain_timer);
@@ -5294,12 +5474,12 @@ static void build_house_pages(lv_obj_t * scr)
     h_home_card(h_card_curtain);
     lv_obj_add_flag(h_card_curtain, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(h_card_curtain, house_curtain_card_cb, LV_EVENT_CLICKED, NULL);
-    curtain_make_window(h_card_curtain, 10, 17, 44, 60, &h_curtain_scene);
+    curtain_make_icon(h_card_curtain, 10, 26, 52);
     lv_obj_t * ctitle = mk_label(h_card_curtain, f_label, COL_WHITE, "Штори");
-    lv_obj_set_pos(ctitle, 66, 10);
+    lv_obj_set_pos(ctitle, 78, 10);
     h_curtain_status = mk_label(h_card_curtain, f_state, COL_GRAY_TEXT, "—");
-    lv_obj_set_pos(h_curtain_status, 66, 42);
-    lv_obj_set_width(h_curtain_status, 132);
+    lv_obj_set_pos(h_curtain_status, 78, 42);
+    lv_obj_set_width(h_curtain_status, 120);
     lv_label_set_long_mode(h_curtain_status, LV_LABEL_LONG_DOT);
     lv_obj_t * cchev = mk_label(h_card_curtain, f_icons_small, COL_GRAY_TEXT, "\uE5D8");
     lv_obj_set_pos(cchev, 200, 56);
@@ -5357,64 +5537,7 @@ static void build_house_pages(lv_obj_t * scr)
         house_mode_button_style(i, false);
     }
 
-    /* energy card */
-    h_card_energy = ov_card(house_overlay, 8, 606, 464, 238);
-    h_home_card(h_card_energy);
-    lv_obj_t * en_icon = mk_label(h_card_energy, f_icons_small, 0xFACC15, "\uEA0B");
-    lv_obj_set_pos(en_icon, 14, 12);
-    lv_obj_t * en_title = mk_label(h_card_energy, f_label, COL_WHITE, "Споживання електроенергії");
-    lv_obj_set_pos(en_title, 44, 6);
-    lv_obj_set_width(en_title, 406);
-    h_en_today_lbl = mk_label(h_card_energy, f_small_mode, COL_GRAY_TEXT, "Сьогодні: -- кВт·год");
-    lv_obj_set_pos(h_en_today_lbl, 16, 38);
-
-    const int ptop = 78, pmid = 142, pbot = 206, px = 48, pw = 384;
-    const int gy[3] = {ptop, pmid, pbot};
-    for(int i = 0; i < 3; i++) {
-        h_en_grid[i] = lv_obj_create(h_card_energy);
-        lv_obj_set_pos(h_en_grid[i], px, gy[i]);
-        lv_obj_set_size(h_en_grid[i], pw, 1);
-        lv_obj_set_style_bg_color(h_en_grid[i], lv_color_hex(0x3A4250), 0);
-        lv_obj_set_style_bg_opa(h_en_grid[i], 120, 0);
-        lv_obj_set_style_border_width(h_en_grid[i], 0, 0);
-        lv_obj_set_style_pad_all(h_en_grid[i], 0, 0);
-        lv_obj_remove_flag(h_en_grid[i], LV_OBJ_FLAG_SCROLLABLE);
-        lv_obj_remove_flag(h_en_grid[i], LV_OBJ_FLAG_CLICKABLE);
-    }
-    h_en_max_lbl = mk_label(h_card_energy, f_state, COL_GRAY_TEXT, "--");
-    lv_obj_set_pos(h_en_max_lbl, 4, ptop - 10);
-    lv_obj_set_width(h_en_max_lbl, 42);
-    lv_obj_set_style_text_align(h_en_max_lbl, LV_TEXT_ALIGN_RIGHT, 0);
-    h_en_mid_lbl = mk_label(h_card_energy, f_state, COL_GRAY_TEXT, "--");
-    lv_obj_set_pos(h_en_mid_lbl, 4, pmid - 10);
-    lv_obj_set_width(h_en_mid_lbl, 42);
-    lv_obj_set_style_text_align(h_en_mid_lbl, LV_TEXT_ALIGN_RIGHT, 0);
-    h_en_zero_lbl = mk_label(h_card_energy, f_state, COL_GRAY_TEXT, "0");
-    lv_obj_set_pos(h_en_zero_lbl, 4, pbot - 10);
-    lv_obj_set_width(h_en_zero_lbl, 42);
-    lv_obj_set_style_text_align(h_en_zero_lbl, LV_TEXT_ALIGN_RIGHT, 0);
-    for(int i = 0; i < 24; i++) {
-        h_en_bar[i] = lv_obj_create(h_card_energy);
-        lv_obj_set_style_radius(h_en_bar[i], 3, 0);
-        lv_obj_set_style_bg_color(h_en_bar[i], lv_color_hex(0x22C55E), 0);
-        lv_obj_set_style_bg_opa(h_en_bar[i], LV_OPA_COVER, 0);
-        lv_obj_set_style_border_width(h_en_bar[i], 0, 0);
-        lv_obj_set_style_shadow_width(h_en_bar[i], 0, 0);
-        lv_obj_set_style_pad_all(h_en_bar[i], 0, 0);
-        lv_obj_remove_flag(h_en_bar[i], LV_OBJ_FLAG_SCROLLABLE);
-        lv_obj_remove_flag(h_en_bar[i], LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_add_flag(h_en_bar[i], LV_OBJ_FLAG_HIDDEN);
-        lv_obj_set_pos(h_en_bar[i], px, pbot - 1);
-        lv_obj_set_size(h_en_bar[i], 9, 1);
-    }
-    static const char * xlabels[5] = {"00:00", "06:00", "12:00", "18:00", "24:00"};
-    for(int i = 0; i < 5; i++) {
-        h_en_x_lbl[i] = mk_label(h_card_energy, f_state, COL_GRAY_TEXT, xlabels[i]);
-        lv_obj_set_width(h_en_x_lbl[i], 58);
-        lv_obj_set_style_text_align(h_en_x_lbl[i], LV_TEXT_ALIGN_CENTER, 0);
-        int cx = px + (int)((float)pw * (float)i / 4.0f);
-        lv_obj_set_pos(h_en_x_lbl[i], cx - 29, 210);
-    }
+    /* energy graph moved to the Електрика page */
 
     /* ---- Lights list overlay ---- */
     home_lights_overlay = make_overlay(scr, "Світло", &home_lights_back_lbl, &lbl_home_lights_title);
@@ -5575,128 +5698,241 @@ static void build_overlays(lv_obj_t * scr)
     /* ===== HOME POWER ===== */
     home_power_overlay = make_overlay(scr, "Електрика", &home_back_btn_lbl, &lbl_home_title);
 
-    ov_card_h_p1 = ov_card(home_power_overlay, 8, 108, 464, 116);
-    lv_obj_t * l1 = mk_label(ov_card_h_p1, f_small, COL_WHITE, "Загальний вхід");
+    ov_card_h_p1 = ov_plain(home_power_overlay, 8, 56, 464, 132);
+    lv_obj_t * l1 = mk_label(ov_card_h_p1, f_small, COL_OFFWHITE, "Загальний вхід");
     lv_obj_set_pos(l1, 8, 4);
-    arc_gr2pw = mk_arc(ov_card_h_p1, 8, 36, 72, COL_GREEN);
+    arc_gr2pw = mk_arc(ov_card_h_p1, 8, 44, 72, COL_GREEN);
     lbl_gr2pw_icon = mk_label(ov_card_h_p1, f_icons_large, COL_WHITE, "\uE63C");
     lv_obj_align_to(lbl_gr2pw_icon, arc_gr2pw, LV_ALIGN_CENTER, 0, 0);
-    lbl_gr2pw_val = mk_label(ov_card_h_p1, f_value, COL_WHITE, "-- Вт");
-    lv_obj_set_pos(lbl_gr2pw_val, 92, 44);
-    lbl_gr2pw_unavail = mk_label(ov_card_h_p1, f_icons_huge, COL_WHITE, "\uE646");
-    lv_obj_set_pos(lbl_gr2pw_unavail, 8, 36);
+    lbl_gr2pw_val = mk_label(ov_card_h_p1, f_value, COL_OFFWHITE, "-- Вт");
+    lv_obj_set_pos(lbl_gr2pw_val, 92, 52);
+    lbl_gr2pw_unavail = mk_label(ov_card_h_p1, f_icons_huge, COL_OFFWHITE, "\uE646");
+    lv_obj_set_pos(lbl_gr2pw_unavail, 8, 44);
     lv_obj_set_size(lbl_gr2pw_unavail, 220, 72);
     lv_obj_set_style_text_align(lbl_gr2pw_unavail, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_add_flag(lbl_gr2pw_unavail, LV_OBJ_FLAG_HIDDEN);
 
-    lv_obj_t * l2 = mk_label(ov_card_h_p1, f_small, COL_WHITE, "Вхід в інвертор");
+    lv_obj_t * l2 = mk_label(ov_card_h_p1, f_small, COL_OFFWHITE, "Вхід в інвертор");
     lv_obj_set_pos(l2, 236, 4);
-    arc_inv220 = mk_arc(ov_card_h_p1, 236, 36, 72, COL_GREEN);
+    arc_inv220 = mk_arc(ov_card_h_p1, 236, 44, 72, COL_GREEN);
     lbl_inv220_icon = mk_label(ov_card_h_p1, f_icons_large, COL_WHITE, "\uE56D");
     lv_obj_align_to(lbl_inv220_icon, arc_inv220, LV_ALIGN_CENTER, 0, 0);
-    lbl_inv220_val = mk_label(ov_card_h_p1, f_value, COL_WHITE, "-- Вт");
-    lv_obj_set_pos(lbl_inv220_val, 320, 44);
-    lbl_inv220_unavail = mk_label(ov_card_h_p1, f_icons_huge, COL_WHITE, "\uE646");
-    lv_obj_set_pos(lbl_inv220_unavail, 236, 36);
+    lbl_inv220_val = mk_label(ov_card_h_p1, f_value, COL_OFFWHITE, "-- Вт");
+    lv_obj_set_pos(lbl_inv220_val, 320, 52);
+    lbl_inv220_unavail = mk_label(ov_card_h_p1, f_icons_huge, COL_OFFWHITE, "\uE646");
+    lv_obj_set_pos(lbl_inv220_unavail, 236, 44);
     lv_obj_set_size(lbl_inv220_unavail, 220, 72);
     lv_obj_set_style_text_align(lbl_inv220_unavail, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_add_flag(lbl_inv220_unavail, LV_OBJ_FLAG_HIDDEN);
 
-    ov_card_h_p2 = ov_card(home_power_overlay, 8, 240, 464, 236);
-    lv_obj_t * l3 = mk_label(ov_card_h_p2, f_small, COL_WHITE, "Вхідна напруга");
+    ov_card_h_volt = ov_plain(home_power_overlay, 8, 196, 464, 144);
+    lv_obj_t * l3 = mk_label(ov_card_h_volt, f_small, COL_OFFWHITE, "Вхідна напруга");
     lv_obj_set_pos(l3, 8, 4);
-    arc_gr2pw_volt = mk_arc(ov_card_h_p2, 8, 40, 80, COL_ORANGE);
+    arc_gr2pw_volt = mk_arc(ov_card_h_volt, 8, 48, 80, COL_ORANGE);
     lv_obj_t * i1 = mk_label(arc_gr2pw_volt, f_icons, COL_ORANGE, "\uE88A");
     lv_obj_align(i1, LV_ALIGN_CENTER, 0, 0);
-    lbl_gr2pw_volt = mk_label(ov_card_h_p2, f_value, COL_WHITE, "-- В");
-    lv_obj_set_pos(lbl_gr2pw_volt, 96, 60);
-    lv_obj_t * l4 = mk_label(ov_card_h_p2, f_small, COL_WHITE, "Напруга в будинку");
+    lbl_gr2pw_volt = mk_label(ov_card_h_volt, f_value, COL_OFFWHITE, "-- В");
+    lv_obj_set_pos(lbl_gr2pw_volt, 96, 72);
+    lv_obj_t * l4 = mk_label(ov_card_h_volt, f_small, COL_OFFWHITE, "Напруга в будинку");
     lv_obj_set_pos(l4, 236, 4);
-    arc_1din_volt = mk_arc(ov_card_h_p2, 236, 40, 80, COL_ORANGE);
+    arc_1din_volt = mk_arc(ov_card_h_volt, 236, 48, 80, COL_ORANGE);
     lv_obj_t * i2 = mk_label(arc_1din_volt, f_icons, COL_ORANGE, "\uE88A");
     lv_obj_align(i2, LV_ALIGN_CENTER, 0, 0);
-    lbl_1din_volt = mk_label(ov_card_h_p2, f_value, COL_WHITE, "-- В");
-    lv_obj_set_pos(lbl_1din_volt, 324, 60);
-    lbl_daily_en = mk_label(ov_card_h_p2, f_small, COL_WHITE, "Спожито за день: -- кВ.год");
-    lv_obj_set_pos(lbl_daily_en, 16, 132);
-    lbl_monthly_en = mk_label(ov_card_h_p2, f_small, COL_WHITE, "Спожито за місяць: -- кВ.год");
-    lv_obj_set_pos(lbl_monthly_en, 16, 192);
+    lbl_1din_volt = mk_label(ov_card_h_volt, f_value, COL_OFFWHITE, "-- В");
+    lv_obj_set_pos(lbl_1din_volt, 324, 72);
 
-    ov_card_h_p3 = ov_card(home_power_overlay, 8, 492, 464, 224);
+    ov_card_h_p2 = ov_card(home_power_overlay, 8, 348, 464, 102);
+    lbl_daily_en = mk_label(ov_card_h_p2, f_small, COL_WHITE, "Спожито за день:");
+    lv_obj_set_pos(lbl_daily_en, 16, 10);
+    lbl_daily_en_val = mk_label(ov_card_h_p2, f_small_bold, COL_WHITE, "-- кВ.год");
+    lv_obj_set_pos(lbl_daily_en_val, 250, 10);
+    lbl_monthly_en = mk_label(ov_card_h_p2, f_small, COL_WHITE, "Спожито за місяць:");
+    lv_obj_set_pos(lbl_monthly_en, 16, 50);
+    lbl_monthly_en_val = mk_label(ov_card_h_p2, f_small_bold, COL_WHITE, "-- кВ.год");
+    lv_obj_set_pos(lbl_monthly_en_val, 250, 50);
+
+    ov_card_h_p3 = ov_card(home_power_overlay, 8, 458, 464, 136);
     lbl_forecast_title = mk_label(ov_card_h_p3, f_label, COL_WHITE, "Прогноз споживання (кВ.год)");
-    lv_obj_set_pos(lbl_forecast_title, 0, 8);
+    lv_obj_set_pos(lbl_forecast_title, 0, 4);
     lv_obj_set_width(lbl_forecast_title, 464);
     lv_obj_set_style_text_align(lbl_forecast_title, LV_TEXT_ALIGN_CENTER, 0);
-    lbl_forecast_row1 = mk_label(ov_card_h_p3, f_small, COL_WHITE, "Сьогодні: --.-- | Завтра: --.--");
-    lv_obj_set_pos(lbl_forecast_row1, 0, 56);
-    lv_obj_set_width(lbl_forecast_row1, 464);
-    lv_obj_set_style_text_align(lbl_forecast_row1, LV_TEXT_ALIGN_CENTER, 0);
-    lbl_forecast_row2 = mk_label(ov_card_h_p3, f_small, COL_WHITE, "Сер. споживання: --.--");
-    lv_obj_set_pos(lbl_forecast_row2, 0, 116);
-    lv_obj_set_width(lbl_forecast_row2, 464);
-    lv_obj_set_style_text_align(lbl_forecast_row2, LV_TEXT_ALIGN_CENTER, 0);
-    lbl_forecast_row3 = mk_label(ov_card_h_p3, f_small, COL_WHITE, "Сер. генерація СЕС: --.--");
-    lv_obj_set_pos(lbl_forecast_row3, 0, 176);
-    lv_obj_set_width(lbl_forecast_row3, 464);
-    lv_obj_set_style_text_align(lbl_forecast_row3, LV_TEXT_ALIGN_CENTER, 0);
+    lbl_forecast_today_lbl = mk_label(ov_card_h_p3, f_small, COL_WHITE, "Сьогодні:");
+    lv_obj_set_pos(lbl_forecast_today_lbl, 16, 46);
+    lbl_forecast_today_val = mk_label(ov_card_h_p3, f_small_bold, COL_WHITE, "--.--");
+    lv_obj_set_pos(lbl_forecast_today_val, 134, 46);
+    lbl_forecast_sep = mk_label(ov_card_h_p3, f_small, COL_WHITE, "|");
+    lv_obj_set_pos(lbl_forecast_sep, 225, 46);
+    lbl_forecast_tomorrow_lbl = mk_label(ov_card_h_p3, f_small, COL_WHITE, "Завтра:");
+    lv_obj_set_pos(lbl_forecast_tomorrow_lbl, 248, 46);
+    lbl_forecast_tomorrow_val = mk_label(ov_card_h_p3, f_small_bold, COL_WHITE, "--.--");
+    lv_obj_set_pos(lbl_forecast_tomorrow_val, 340, 46);
+    lbl_forecast_row2 = mk_label(ov_card_h_p3, f_small, COL_WHITE, "За місяць всього:");
+    lv_obj_set_pos(lbl_forecast_row2, 16, 94);
+    lbl_forecast_row2_val = mk_label(ov_card_h_p3, f_small_bold, COL_WHITE, "--");
+    lv_obj_set_pos(lbl_forecast_row2_val, 236, 94);
+
+    /* energy graph at the bottom of Електрика */
+    h_card_energy = ov_card(home_power_overlay, 8, 602, 464, 238);
+    h_home_card(h_card_energy);
+    lv_obj_t * en_icon = mk_label(h_card_energy, f_icons_small, 0xFACC15, "\uEA0B");
+    lv_obj_set_pos(en_icon, 14, 12);
+    lv_obj_t * en_title = mk_label(h_card_energy, f_label, COL_WHITE, "Споживання електроенергії");
+    lv_obj_set_pos(en_title, 44, 6);
+    lv_obj_set_width(en_title, 406);
+    h_en_today_lbl = mk_label(h_card_energy, f_small, COL_GRAY_TEXT, "Сьогодні:");
+    lv_obj_set_pos(h_en_today_lbl, 16, 38);
+    h_en_today_val = mk_label(h_card_energy, f_small_bold, COL_GRAY_TEXT, "-- кВт·год");
+    lv_obj_set_pos(h_en_today_val, 120, 38);
+
+    const int ptop = 78, pmid = 142, pbot = 206, px = 48, pw = 384;
+    const int gy[3] = {ptop, pmid, pbot};
+    for(int i = 0; i < 3; i++) {
+        h_en_grid[i] = lv_obj_create(h_card_energy);
+        lv_obj_set_pos(h_en_grid[i], px, gy[i]);
+        lv_obj_set_size(h_en_grid[i], pw, 1);
+        lv_obj_set_style_bg_color(h_en_grid[i], lv_color_hex(0x3A4250), 0);
+        lv_obj_set_style_bg_opa(h_en_grid[i], 120, 0);
+        lv_obj_set_style_border_width(h_en_grid[i], 0, 0);
+        lv_obj_set_style_pad_all(h_en_grid[i], 0, 0);
+        lv_obj_remove_flag(h_en_grid[i], LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_remove_flag(h_en_grid[i], LV_OBJ_FLAG_CLICKABLE);
+    }
+    h_en_max_lbl = mk_label(h_card_energy, f_state, COL_GRAY_TEXT, "--");
+    lv_obj_set_pos(h_en_max_lbl, 4, ptop - 10);
+    lv_obj_set_width(h_en_max_lbl, 42);
+    lv_obj_set_style_text_align(h_en_max_lbl, LV_TEXT_ALIGN_RIGHT, 0);
+    h_en_mid_lbl = mk_label(h_card_energy, f_state, COL_GRAY_TEXT, "--");
+    lv_obj_set_pos(h_en_mid_lbl, 4, pmid - 10);
+    lv_obj_set_width(h_en_mid_lbl, 42);
+    lv_obj_set_style_text_align(h_en_mid_lbl, LV_TEXT_ALIGN_RIGHT, 0);
+    h_en_zero_lbl = mk_label(h_card_energy, f_state, COL_GRAY_TEXT, "0");
+    lv_obj_set_pos(h_en_zero_lbl, 4, pbot - 10);
+    lv_obj_set_width(h_en_zero_lbl, 42);
+    lv_obj_set_style_text_align(h_en_zero_lbl, LV_TEXT_ALIGN_RIGHT, 0);
+    for(int i = 0; i < 24; i++) {
+        h_en_bar[i] = lv_obj_create(h_card_energy);
+        lv_obj_set_style_radius(h_en_bar[i], 3, 0);
+        lv_obj_set_style_bg_color(h_en_bar[i], lv_color_hex(0x22C55E), 0);
+        lv_obj_set_style_bg_opa(h_en_bar[i], LV_OPA_COVER, 0);
+        lv_obj_set_style_border_width(h_en_bar[i], 0, 0);
+        lv_obj_set_style_shadow_width(h_en_bar[i], 0, 0);
+        lv_obj_set_style_pad_all(h_en_bar[i], 0, 0);
+        lv_obj_remove_flag(h_en_bar[i], LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_remove_flag(h_en_bar[i], LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_flag(h_en_bar[i], LV_OBJ_FLAG_HIDDEN);
+        lv_obj_set_pos(h_en_bar[i], px, pbot - 1);
+        lv_obj_set_size(h_en_bar[i], 9, 1);
+    }
+    static const char * xlabels[5] = {"00:00", "06:00", "12:00", "18:00", "24:00"};
+    for(int i = 0; i < 5; i++) {
+        h_en_x_lbl[i] = mk_label(h_card_energy, f_state, COL_GRAY_TEXT, xlabels[i]);
+        lv_obj_set_width(h_en_x_lbl[i], 58);
+        lv_obj_set_style_text_align(h_en_x_lbl[i], LV_TEXT_ALIGN_CENTER, 0);
+        int cx = px + (int)((float)pw * (float)i / 4.0f);
+        lv_obj_set_pos(h_en_x_lbl[i], cx - 29, 210);
+    }
+    ui_update_house_energy();
 
     /* ===== INVERTER ===== */
     inverter_overlay = make_overlay(scr, "Інвертор", &inverter_back_btn_lbl, &lbl_inverter_title);
 
-    ov_card_inv_status = ov_card(inverter_overlay, 8, 108, 464, 200);
+    ov_card_inv_status = ov_card(inverter_overlay, 8, 60, 464, 148);
     lv_obj_t * s1 = mk_label(ov_card_inv_status, f_label, COL_WHITE, "Режим:");
-    lv_obj_set_pos(s1, 8, 8);
-    lbl_inv_site_mode = mk_label(ov_card_inv_status, f_small, COL_WHITE, "--");
-    lv_obj_set_pos(lbl_inv_site_mode, 124, 8);
+    lv_obj_set_pos(s1, 8, 4);
+    lbl_inv_site_mode = mk_label(ov_card_inv_status, f_small_bold, COL_WHITE, "--");
+    lv_obj_set_pos(lbl_inv_site_mode, 124, 4);
     lv_obj_set_width(lbl_inv_site_mode, 320);
     lv_obj_t * s2 = mk_label(ov_card_inv_status, f_label, COL_WHITE, "Статус:");
-    lv_obj_set_pos(s2, 8, 88);
-    lbl_inv_power_flow = mk_label(ov_card_inv_status, f_small, COL_WHITE, "--");
-    lv_obj_set_pos(lbl_inv_power_flow, 8, 136);
+    lv_obj_set_pos(s2, 8, 48);
+    lbl_inv_power_flow = mk_label(ov_card_inv_status, f_small_bold, COL_WHITE, "--");
+    lv_obj_set_pos(lbl_inv_power_flow, 8, 90);
     lv_obj_set_width(lbl_inv_power_flow, 448);
 
-    ov_card_inv_warn = ov_card(inverter_overlay, 8, 324, 464, 112);
+    ov_card_inv_warn = ov_card(inverter_overlay, 8, 224, 464, 100);
     lbl_inv_warning_icon = mk_label(ov_card_inv_warn, f_icons_large, COL_GREEN, "\uE5CA");
-    lv_obj_set_pos(lbl_inv_warning_icon, 4, 24);
+    lv_obj_set_pos(lbl_inv_warning_icon, 4, 16);
     lv_obj_set_width(lbl_inv_warning_icon, 80);
     lv_obj_set_style_text_align(lbl_inv_warning_icon, LV_TEXT_ALIGN_CENTER, 0);
-    lbl_inv_alarm_context = mk_label(ov_card_inv_warn, f_small, COL_WHITE, "Немає проблем");
-    lv_obj_set_pos(lbl_inv_alarm_context, 88, 14);
+    lbl_inv_alarm_context = mk_label(ov_card_inv_warn, f_small_bold, COL_WHITE, "Немає проблем");
+    lv_obj_set_pos(lbl_inv_alarm_context, 88, 8);
     lv_obj_set_width(lbl_inv_alarm_context, 360);
     lbl_inv_warning_details = mk_label(ov_card_inv_warn, f_small_mode, COL_WHITE, "Все працює стабільно");
-    lv_obj_set_pos(lbl_inv_warning_details, 88, 62);
+    lv_obj_set_pos(lbl_inv_warning_details, 88, 52);
     lv_obj_set_width(lbl_inv_warning_details, 360);
 
-    ov_card_inv_pv = ov_card(inverter_overlay, 8, 452, 464, 128);
-    lbl_inv_pv1_power = mk_label(ov_card_inv_pv, f_small, COL_WHITE, "PV1: -- Вт");
-    lv_obj_set_pos(lbl_inv_pv1_power, 12, 14);
-    lv_obj_set_width(lbl_inv_pv1_power, 220);
-    lbl_inv_pv2_power = mk_label(ov_card_inv_pv, f_small, COL_WHITE, "PV2: -- Вт");
-    lv_obj_set_pos(lbl_inv_pv2_power, 236, 14);
-    lv_obj_set_width(lbl_inv_pv2_power, 220);
-    lbl_inv_pv1_voltage = mk_label(ov_card_inv_pv, f_small, COL_WHITE, "-- В");
-    lv_obj_set_pos(lbl_inv_pv1_voltage, 12, 74);
+    ov_card_inv_pv = ov_card(inverter_overlay, 8, 340, 464, 110);
+    lv_obj_t * pv1_lbl = mk_label(ov_card_inv_pv, f_small, COL_WHITE, "PV1:");
+    lv_obj_set_pos(pv1_lbl, 12, 8);
+    lbl_inv_pv1_power = mk_label(ov_card_inv_pv, f_small_bold, COL_WHITE, "-- Вт");
+    lv_obj_set_pos(lbl_inv_pv1_power, 72, 8);
+    lv_obj_set_width(lbl_inv_pv1_power, 160);
+    lv_obj_t * pv2_lbl = mk_label(ov_card_inv_pv, f_small, COL_WHITE, "PV2:");
+    lv_obj_set_pos(pv2_lbl, 236, 8);
+    lbl_inv_pv2_power = mk_label(ov_card_inv_pv, f_small_bold, COL_WHITE, "-- Вт");
+    lv_obj_set_pos(lbl_inv_pv2_power, 296, 8);
+    lv_obj_set_width(lbl_inv_pv2_power, 160);
+    lbl_inv_pv1_voltage = mk_label(ov_card_inv_pv, f_small_bold, COL_WHITE, "-- В");
+    lv_obj_set_pos(lbl_inv_pv1_voltage, 12, 58);
     lv_obj_set_width(lbl_inv_pv1_voltage, 220);
-    lbl_inv_pv2_voltage = mk_label(ov_card_inv_pv, f_small, COL_WHITE, "-- В");
-    lv_obj_set_pos(lbl_inv_pv2_voltage, 236, 74);
+    lbl_inv_pv2_voltage = mk_label(ov_card_inv_pv, f_small_bold, COL_WHITE, "-- В");
+    lv_obj_set_pos(lbl_inv_pv2_voltage, 236, 58);
     lv_obj_set_width(lbl_inv_pv2_voltage, 220);
 
-    ov_card_inv_gen = ov_card(inverter_overlay, 8, 596, 464, 128);
+    ov_card_inv_gen = ov_card(inverter_overlay, 8, 466, 464, 110);
     lv_obj_t * g1 = mk_label(ov_card_inv_gen, f_small, COL_WHITE, "Всього за день:");
-    lv_obj_set_pos(g1, 12, 14);
-    lbl_inv_pv_gen_day = mk_label(ov_card_inv_gen, f_small, COL_WHITE, "-- кВт·год");
-    lv_obj_set_pos(lbl_inv_pv_gen_day, 240, 14);
+    lv_obj_set_pos(g1, 12, 8);
+    lbl_inv_pv_gen_day = mk_label(ov_card_inv_gen, f_small_bold, COL_WHITE, "-- кВт·год");
+    lv_obj_set_pos(lbl_inv_pv_gen_day, 240, 8);
     lv_obj_set_width(lbl_inv_pv_gen_day, 200);
     lv_obj_t * g2 = mk_label(ov_card_inv_gen, f_small, COL_WHITE, "PV1:");
-    lv_obj_set_pos(g2, 12, 74);
-    lbl_inv_pv1_gen_day = mk_label(ov_card_inv_gen, f_small, COL_WHITE, "-- кВт");
-    lv_obj_set_pos(lbl_inv_pv1_gen_day, 80, 74);
+    lv_obj_set_pos(g2, 12, 58);
+    lbl_inv_pv1_gen_day = mk_label(ov_card_inv_gen, f_small_bold, COL_WHITE, "-- кВт");
+    lv_obj_set_pos(lbl_inv_pv1_gen_day, 80, 58);
     lv_obj_set_width(lbl_inv_pv1_gen_day, 160);
     lv_obj_t * g3 = mk_label(ov_card_inv_gen, f_small, COL_WHITE, "PV2:");
-    lv_obj_set_pos(g3, 240, 74);
-    lbl_inv_pv2_gen_day = mk_label(ov_card_inv_gen, f_small, COL_WHITE, "-- кВт");
-    lv_obj_set_pos(lbl_inv_pv2_gen_day, 308, 74);
+    lv_obj_set_pos(g3, 240, 58);
+    lbl_inv_pv2_gen_day = mk_label(ov_card_inv_gen, f_small_bold, COL_WHITE, "-- кВт");
+    lv_obj_set_pos(lbl_inv_pv2_gen_day, 308, 58);
     lv_obj_set_width(lbl_inv_pv2_gen_day, 150);
+
+    /* priority window */
+    ov_card_inv_priority = ov_card(inverter_overlay, 8, 592, 464, 132);
+    lbl_inv_out_icon = mk_label(ov_card_inv_priority, f_mdi, COL_WHITE, "\U000F0D3E");
+    lv_obj_set_pos(lbl_inv_out_icon, 12, 16);
+    lv_obj_set_width(lbl_inv_out_icon, 34);
+    lv_obj_set_style_text_align(lbl_inv_out_icon, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_t * pl1 = mk_label(ov_card_inv_priority, f_small, COL_WHITE, "Пріоритет роботи");
+    lv_obj_set_pos(pl1, 58, 8);
+    lbl_inv_out_val = mk_label(ov_card_inv_priority, f_small_bold, COL_WHITE, "--");
+    lv_obj_set_pos(lbl_inv_out_val, 58, 38);
+    lv_obj_set_width(lbl_inv_out_val, 390);
+    lbl_inv_chg_icon = mk_label(ov_card_inv_priority, f_mdi, COL_WHITE, "\U000F05F1");
+    lv_obj_set_pos(lbl_inv_chg_icon, 12, 76);
+    lv_obj_set_width(lbl_inv_chg_icon, 34);
+    lv_obj_set_style_text_align(lbl_inv_chg_icon, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_t * pl2 = mk_label(ov_card_inv_priority, f_small, COL_WHITE, "Пріоритет зарядки:");
+    lv_obj_set_pos(pl2, 58, 68);
+    lbl_inv_chg_val = mk_label(ov_card_inv_priority, f_small_bold, COL_WHITE, "--");
+    lv_obj_set_pos(lbl_inv_chg_val, 58, 98);
+    lv_obj_set_width(lbl_inv_chg_val, 390);
+
+    /* three temperatures, outer container has no background or frame */
+    ov_card_inv_temps = ov_plain(inverter_overlay, 8, 740, 464, 96);
+    static const char * temp_names[3] = {"Інвертор:", "PV:", "DC-DC:"};
+    lv_obj_t * temp_vals[3] = {NULL, NULL, NULL};
+    for(int i = 0; i < 3; i++) {
+        lv_obj_t * tile = ov_card(ov_card_inv_temps, 4 + i * 154, 6, 146, 84);
+        lv_obj_set_style_radius(tile, 14, 0);
+        lv_obj_t * tn = mk_label(tile, f_state, COL_WHITE, temp_names[i]);
+        lv_obj_set_pos(tn, 8, 6);
+        lv_obj_set_width(tn, 130);
+        temp_vals[i] = mk_label(tile, f_small_bold, COL_WHITE, "-- °C");
+        lv_obj_set_pos(temp_vals[i], 8, 30);
+        lv_obj_set_width(temp_vals[i], 130);
+    }
+    lbl_inv_temp_inv = temp_vals[0];
+    lbl_inv_temp_pv = temp_vals[1];
+    lbl_inv_temp_dcdc = temp_vals[2];
 
     /* ===== WIFI ===== */
     wifi_overlay = make_overlay(scr, "Wi-Fi", &wifi_back_btn_lbl, &lbl_wifi_title);
@@ -6454,6 +6690,7 @@ int main(int argc, char ** argv)
 
     f_small      = load_font("Inter-Medium.ttf", 24, 160);
     f_small_mode = load_font("Inter-Medium.ttf", 20, 128);
+    f_small_bold = load_font("Inter-SemiBold.ttf", 24, 160);
     f_label      = load_font("Inter-SemiBold.ttf", 26, 128);
     f_value      = load_font("Inter-SemiBold.ttf", 32, 128);
     f_value_big  = load_font("Inter-SemiBold.ttf", 40, 128);
@@ -6462,6 +6699,7 @@ int main(int argc, char ** argv)
     f_icons      = load_font("MaterialSymbolsOutlined.ttf", 36, 64);
     f_icons_small = load_font("MaterialSymbolsOutlined.ttf", 24, 64);
     f_grid_off   = load_font("MaterialDesignIcons-subset.ttf", 24, 16);
+    f_mdi        = load_font("MaterialDesignIcons-subset.ttf", 28, 32);
     have_grid_tower_icon = (f_grid_off != NULL);
     if(!f_grid_off) f_grid_off = f_icons_small;
     f_state      = load_font("Inter-Medium.ttf", 16, 128);
@@ -6477,6 +6715,8 @@ int main(int argc, char ** argv)
     if(!f_small || !f_title || !f_icons || !f_value) { fprintf(stderr, "fonts failed\n"); return 1; }
     if(!f_value_big) f_value_big = f_value;
     if(!f_small_mode) f_small_mode = f_small;
+    if(!f_small_bold) f_small_bold = f_small;
+    if(!f_mdi) f_mdi = f_grid_off ? f_grid_off : f_icons;
     if(!f_label) f_label = f_title;
     if(!f_pct) f_pct = f_value;
     if(!f_batt_dir) f_batt_dir = f_icons;
@@ -6543,6 +6783,8 @@ else if(strcmp(argv[1], "light") == 0) { ha_refresh_light(); ui_update_light(); 
         else if(strcmp(argv[1], "light_end") == 0) { ha_refresh_light(); ui_update_light(); open_overlay(light_overlay, close_light_timer); lv_obj_scroll_to_y(lp_scroll, 820, LV_ANIM_OFF); }
         else if(strcmp(argv[1], "curtain") == 0) { ha_refresh_curtain(); ui_update_curtain(); open_overlay(curtain_overlay, close_curtain_timer); }
         else if(strcmp(argv[1], "curtain_night") == 0) { curtain_force_night = true; ha_refresh_curtain(); ui_update_curtain(); open_overlay(curtain_overlay, close_curtain_timer); }
+        else if(strcmp(argv[1], "curtain_open") == 0) { curtain_preview_pos = 100; ha_refresh_curtain(); ui_update_curtain(); open_overlay(curtain_overlay, close_curtain_timer); }
+        else if(strcmp(argv[1], "curtain_open_night") == 0) { curtain_preview_pos = 100; curtain_force_night = true; ha_refresh_curtain(); ui_update_curtain(); open_overlay(curtain_overlay, close_curtain_timer); }
         else if(strcmp(argv[1], "curtain_half") == 0) { curtain_pos = 50; snprintf(curtain_state, sizeof curtain_state, "open"); ui_update_curtain(); open_overlay(curtain_overlay, close_curtain_timer); }
 else if(strcmp(argv[1], "house") == 0) { house_refresh_all(); open_overlay(house_overlay, close_house_timer); }
         else if(strcmp(argv[1], "house_lights") == 0) { house_refresh_states(); ui_update_house_lights(); open_overlay(home_lights_overlay, close_home_lights_timer); }
