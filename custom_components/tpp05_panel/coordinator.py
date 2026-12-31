@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from datetime import timedelta
+from time import monotonic
 from typing import Any
 
 import aiohttp
@@ -21,6 +22,11 @@ from .const import DEFAULT_PORT, DOMAIN
 _LOGGER = logging.getLogger(__name__)
 
 UPDATE_INTERVAL = timedelta(seconds=3)
+# A panel restart (deploy, reboot, app crash) closes :8080 for a short time.
+# Keep serving the last known values during that window instead of raising
+# UpdateFailed, which DataUpdateCoordinator logs as an error on every poll.
+TRANSIENT_GRACE_SECONDS = 90
+RETRY_INTERVAL = timedelta(seconds=30)
 REQUEST_TIMEOUT = aiohttp.ClientTimeout(total=5)
 
 
@@ -36,6 +42,7 @@ class Tpp05Coordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.pipeline_select = None
         self.pipeline_entity_id: str | None = None
         self._pipeline_synced: str | None = None
+        self._last_success: float | None = None
         super().__init__(
             hass,
             _LOGGER,
@@ -58,7 +65,23 @@ class Tpp05Coordinator(DataUpdateCoordinator[dict[str, Any]]):
                 self._get_json("/api/settings"),
             )
         except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as err:
+            now = monotonic()
+            if (
+                self.data is not None
+                and self._last_success is not None
+                and now - self._last_success < TRANSIENT_GRACE_SECONDS
+            ):
+                _LOGGER.debug(
+                    "Panel at %s is unreachable; keeping last data for up to %ss: %s",
+                    self.base_url,
+                    TRANSIENT_GRACE_SECONDS,
+                    err,
+                )
+                return self.data
+            self.update_interval = RETRY_INTERVAL
             raise UpdateFailed(f"Panel at {self.base_url} is unreachable: {err}") from err
+        self._last_success = monotonic()
+        self.update_interval = UPDATE_INTERVAL
         data = {"state": state, "settings": settings}
         await self.async_sync_pipeline()
         return data

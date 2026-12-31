@@ -232,6 +232,16 @@ static int  h_tv_on = -1, h_tv_pend = -1;
 static uint32_t h_tv_pend_until = 0;
 static float h_clim_cur = NAN, h_clim_target = NAN;
 static int  h_clim_mode = -1;          /* 0 heat, 1 cool, 2 off */
+
+/* boiler: 0 eco, 1 off, 2 performance, 3 electric */
+static int  h_boiler_mode = -1, h_boiler_pend_mode = -1;
+static int  h_boiler_heating = -1;   /* 1 on, 0 off, -1 unknown */
+static uint32_t h_boiler_pend_mode_until = 0;
+static float h_boiler_target = NAN, h_boiler_pend_target = NAN;
+static uint32_t h_boiler_pend_target_until = 0;
+static char h_boiler_warm[32] = "", h_boiler_time[32] = "";
+static const char * const h_boiler_mode_key[4] = {"eco", "off", "performance", "electric"};
+static const char * const h_boiler_mode_name[4] = {"Еко", "Вимк.", "Буст", "Нагрівання"};
 static int  h_clim_pend_mode = -1; static uint32_t h_clim_pend_mode_until = 0;
 static float h_clim_pend_target = NAN; static uint32_t h_clim_pend_target_until = 0;
 static char h_clim_action[24] = "";
@@ -271,7 +281,12 @@ static bool curtain_force_night = false;
 static lv_obj_t *h_card_tv, *h_tv_icon, *h_tv_status, *h_tv_sw;
 static lv_obj_t *h_card_clim, *h_clim_cur_lbl, *h_clim_target_lbl, *h_clim_btn_minus, *h_clim_btn_plus;
 static lv_obj_t *h_clim_icon, *h_clim_rad_lbl, *h_clim_mode_btn[3], *h_clim_mode_lbl[3];
-static lv_obj_t *h_card_energy, *h_en_today_lbl, *h_en_today_val, *h_en_max_lbl, *h_en_mid_lbl, *h_en_zero_lbl;
+static lv_obj_t *h_card_boiler, *h_boiler_state_lbl, *h_boiler_target_lbl,
+                 *h_boiler_icon, *h_boiler_mode_btn[4], *h_boiler_mode_lbl[4],
+                 *h_boiler_btn_minus, *h_boiler_btn_plus,
+                 *h_boiler_scale_fill, *h_boiler_scale_marker,
+                 *h_boiler_warm_lbl, *h_boiler_warm_val, *h_boiler_time_val;
+static lv_obj_t *h_card_energy, *h_en_max_lbl, *h_en_mid_lbl, *h_en_zero_lbl;
 static lv_obj_t *h_en_grid[3], *h_en_bar[24], *h_en_x_lbl[5];
 static lv_obj_t *h_lights_card[HOUSE_N_LIGHTS], *h_lights_icon[HOUSE_N_LIGHTS], *h_lights_name[HOUSE_N_LIGHTS];
 static lv_obj_t *h_lights_status[HOUSE_N_LIGHTS], *h_lights_sw[HOUSE_N_LIGHTS];
@@ -930,6 +945,10 @@ static ent_t ents[] = {
     /* Скрінсейвер: сутність погоди (поле у формі «Датчики та екран» біля світча «Погода на скрінсейвері») */
     {"weather_entity",   "Погода на скрінсейвері — сутність", "weather.home", ""},
     {"home_grid",        "Дім: міська мережа — сутність (off → іконка)", "binary_sensor.oblenergo_grid", ""},
+    {"home_boiler",      "Дім: бойлер — сутність", "water_heater.boiler", ""},
+    {"home_boiler_warm_water", "Дім: бойлер — нагріто води", "sensor.boiler_warm_water_remaining", ""},
+    {"home_boiler_time", "Дім: бойлер — залишилось часу", "sensor.boiler_u_vannii_bathroom_boiler_time_remaining", ""},
+    {"home_boiler_heating", "Дім: бойлер — статус нагрівання", "binary_sensor.boiler_heating_status", ""},
 };
 #define ENTS_N (int)(sizeof ents / sizeof ents[0])
 
@@ -1700,6 +1719,45 @@ static void house_refresh_states(void)
             h_clim_action[sizeof h_clim_action - 1] = 0;
         }
     } else { h_clim_mode = -1; h_clim_cur = h_clim_target = NAN; }
+
+    /* boiler */
+    const char * bo = ENT("home_boiler");
+    if(bo && bo[0]) {
+        snprintf(path, sizeof path, "/api/states/%s", bo);
+        if(http_get(path, body, sizeof body) && json_get(body, "state", v, sizeof v)) {
+            int mode = -1;
+            for(int i = 0; i < 4; i++) if(strcmp(v, h_boiler_mode_key[i]) == 0) { mode = i; break; }
+            if(h_boiler_pend_mode >= 0 && (int32_t)(h_boiler_pend_mode_until - tick) > 0) {
+                if(mode == h_boiler_pend_mode) { h_boiler_pend_mode = -1; h_boiler_mode = mode; }
+            } else { h_boiler_pend_mode = -1; h_boiler_mode = mode; }
+            if(json_get(body, "temperature", v, sizeof v)) {
+                float x = val_or_nan(v);
+                if(!isnan(x)) {
+                    if(!isnan(h_boiler_pend_target) && (int32_t)(h_boiler_pend_target_until - tick) > 0) {
+                        if(fabsf(x - h_boiler_pend_target) < 0.05f) {
+                            h_boiler_pend_target = NAN; h_boiler_target = x;
+                        }
+                    } else { h_boiler_pend_target = NAN; h_boiler_target = x; }
+                }
+            }
+        }
+    } else { h_boiler_mode = -1; h_boiler_target = NAN; }
+    const char * bws = ENT("home_boiler_warm_water");
+    if(bws && bws[0] && ha_house_state(bws, body, sizeof body) && json_get(body, "state", v, sizeof v) &&
+       strcmp(v, "unknown") != 0 && strcmp(v, "unavailable") != 0) {
+        strncpy(h_boiler_warm, v, sizeof h_boiler_warm - 1); h_boiler_warm[sizeof h_boiler_warm - 1] = 0;
+    } else h_boiler_warm[0] = 0;
+    const char * bts = ENT("home_boiler_time");
+    if(bts && bts[0] && ha_house_state(bts, body, sizeof body) && json_get(body, "state", v, sizeof v) &&
+       strcmp(v, "unknown") != 0 && strcmp(v, "unavailable") != 0) {
+        strncpy(h_boiler_time, v, sizeof h_boiler_time - 1); h_boiler_time[sizeof h_boiler_time - 1] = 0;
+    } else h_boiler_time[0] = 0;
+    const char * bhs = ENT("home_boiler_heating");
+    if(bhs && bhs[0] && ha_house_state(bhs, body, sizeof body) && json_get(body, "state", v, sizeof v)) {
+        if(strcmp(v, "on") == 0) h_boiler_heating = 1;
+        else if(strcmp(v, "off") == 0) h_boiler_heating = 0;
+        else h_boiler_heating = -1;
+    } else h_boiler_heating = -1;
 
     /* today's energy */
     const char * en = ENT("home_energy_today");
@@ -4563,6 +4621,8 @@ static void house_tv_sw_cb(lv_event_t * e);
 static void house_tv_card_cb(lv_event_t * e);
 static void house_clim_step_cb(lv_event_t * e);
 static void house_clim_mode_cb(lv_event_t * e);
+static void house_boiler_step_cb(lv_event_t * e);
+static void house_boiler_mode_cb(lv_event_t * e);
 
 static const char * house_weekday_short(const char * dt)
 {
@@ -4631,9 +4691,6 @@ static void ui_update_house_weather(void)
 
 static void ui_update_house_energy(void)
 {
-    if(!h_en_today_lbl) return;
-    if(isnan(h_en_today)) lv_label_set_text(h_en_today_val, "-- кВт·год");
-    else lv_label_set_text_fmt(h_en_today_val, "%.1f кВт·год", h_en_today);
     const int ptop = 78, pbot = 206, px = 48, pw = 384;
     const int ph = pbot - ptop;
     if(!h_en_hist_valid) {
@@ -5081,6 +5138,64 @@ static void house_mode_button_style(int i, bool active)
         lv_obj_set_style_text_color(h_clim_mode_lbl[i], lv_color_hex(active ? COL_WHITE : (is_dark ? COL_WHITE : COL_BLACK)), 0);
 }
 
+static void house_boiler_mode_button_style(int i, bool active)
+{
+    if(i < 0 || i >= 4 || !h_boiler_mode_btn[i]) return;
+    static const uint32_t active_col[4] = {0x22C55E, 0x5A6270, 0xE5484D, 0xE07A1F};
+    uint32_t bg = active ? active_col[i] : (is_dark ? COL_PILL_BG_D : COL_WHITE);
+    lv_obj_set_style_bg_color(h_boiler_mode_btn[i], lv_color_hex(bg), 0);
+    lv_obj_set_style_bg_opa(h_boiler_mode_btn[i], active ? 220 : window_opa_for(is_dark), 0);
+    if(h_boiler_mode_lbl[i])
+        lv_obj_set_style_text_color(h_boiler_mode_lbl[i], lv_color_hex(active ? COL_WHITE : (is_dark ? COL_WHITE : COL_BLACK)), 0);
+}
+
+static void ui_update_boiler(void)
+{
+    if(!h_card_boiler) return;
+    if(h_boiler_icon)
+        lv_obj_set_style_text_color(h_boiler_icon,
+            lv_color_hex(h_boiler_heating == 1 ? 0xE5484D : COL_GRAY_TEXT), 0);
+    if(h_boiler_mode >= 0 && h_boiler_mode < 4)
+        lv_label_set_text(h_boiler_state_lbl, h_boiler_mode_name[h_boiler_mode]);
+    else lv_label_set_text(h_boiler_state_lbl, "—");
+    if(h_boiler_state_lbl) {
+        uint32_t sc = h_boiler_mode == 2 ? 0xE5484D : (h_boiler_mode == 3 ? 0xE07A1F : COL_GRAY_TEXT);
+        lv_obj_set_style_text_color(h_boiler_state_lbl, lv_color_hex(sc), 0);
+    }
+    if(h_boiler_target == h_boiler_target) lv_label_set_text_fmt(h_boiler_target_lbl, "%.0f°C", (double)h_boiler_target);
+    else lv_label_set_text(h_boiler_target_lbl, "--°C");
+
+    for(int i = 0; i < 4; i++) house_boiler_mode_button_style(i, h_boiler_mode == i);
+
+    int pct = 0;
+    if(h_boiler_target == h_boiler_target) {
+        float t = h_boiler_target;
+        if(t < 50.0f) t = 50.0f;
+        if(t > 70.0f) t = 70.0f;
+        pct = (int)((t - 50.0f) / 20.0f * 100.0f + 0.5f);
+        lv_obj_remove_flag(h_boiler_scale_marker, LV_OBJ_FLAG_HIDDEN);
+    } else {
+        lv_obj_add_flag(h_boiler_scale_marker, LV_OBJ_FLAG_HIDDEN);
+    }
+    lv_obj_set_width(h_boiler_scale_fill, 416 * pct / 100);
+    lv_obj_set_pos(h_boiler_scale_marker, 16 + 416 * pct / 100 - 6, 134);
+
+    uint32_t wc = COL_GRAY_TEXT;
+    float warm_l = h_boiler_warm[0] ? val_or_nan(h_boiler_warm) : NAN;
+    if(!isnan(warm_l)) {
+        if(warm_l <= 0.0f) wc = 0x1D4ED8;
+        else if(warm_l <= 100.0f) wc = 0xE07A1F;
+        else wc = 0xE5484D;
+    }
+    if(h_boiler_warm_lbl) lv_obj_set_style_text_color(h_boiler_warm_lbl, lv_color_hex(wc), 0);
+    if(h_boiler_warm_val) lv_obj_set_style_text_color(h_boiler_warm_val, lv_color_hex(wc), 0);
+    if(h_boiler_warm[0]) lv_label_set_text_fmt(h_boiler_warm_val, "%s L", h_boiler_warm);
+    else lv_label_set_text(h_boiler_warm_val, "-- L");
+    bool time_is_countdown = h_boiler_time[0] && strpbrk(h_boiler_time, "0123456789") != NULL;
+    if(time_is_countdown) lv_label_set_text(h_boiler_time_val, h_boiler_time);
+    else lv_label_set_text(h_boiler_time_val, "--");
+}
+
 static void ui_update_house(void)
 {
     if(!house_overlay) return;
@@ -5144,6 +5259,7 @@ static void ui_update_house(void)
     lv_label_set_text(h_clim_icon, work_icon);
     lv_obj_set_style_text_color(h_clim_icon, lv_color_hex(icon_col), 0);
     for(int i = 0; i < 3; i++) house_mode_button_style(i, h_clim_mode == i);
+    ui_update_boiler();
 
     h_ui_busy = false;
     ui_update_house_energy();
@@ -5307,12 +5423,62 @@ static void house_clim_mode_cb(lv_event_t * e)
     }
 }
 
+static void house_boiler_step_cb(lv_event_t * e)
+{
+    if(h_ui_busy) return;
+    const char * be = ENT("home_boiler");
+    if(!be || !be[0]) return;
+    int step = (int)(intptr_t)lv_event_get_user_data(e);
+    float base = (h_boiler_target == h_boiler_target) ? h_boiler_target : 60.0f;
+    float nt = roundf((base + (float)step * 5.0f) / 5.0f) * 5.0f;
+    if(nt < 50.0f) nt = 50.0f;
+    if(nt > 70.0f) nt = 70.0f;
+    h_boiler_target = nt;
+    h_boiler_pend_target = nt;
+    h_boiler_pend_target_until = lv_tick_get() + 8000u;
+    house_resync_ui();
+    char extra[64]; snprintf(extra, sizeof extra, "\"temperature\":%.0f", (double)nt);
+    if(!house_service_entity("water_heater", "set_temperature", be, extra)) {
+        h_boiler_pend_target = NAN;
+        house_refresh_states();
+        house_resync_ui();
+    }
+}
+
+static void house_boiler_mode_cb(lv_event_t * e)
+{
+    if(h_ui_busy) return;
+    const char * be = ENT("home_boiler");
+    if(!be || !be[0]) return;
+    int idx = (int)(intptr_t)lv_event_get_user_data(e);
+    if(idx < 0 || idx >= 4) return;
+    h_boiler_mode = idx;
+    h_boiler_pend_mode = idx;
+    h_boiler_pend_mode_until = lv_tick_get() + 8000u;
+    house_resync_ui();
+    char extra[80]; snprintf(extra, sizeof extra, "\"operation_mode\":\"%s\"", h_boiler_mode_key[idx]);
+    if(!house_service_entity("water_heater", "set_operation_mode", be, extra)) {
+        h_boiler_pend_mode = -1;
+        house_refresh_states();
+        house_resync_ui();
+    }
+}
+
 static void house_apply_theme(bool dark)
 {
     if(h_card_clim) {
         ui_update_house();
         for(int i = 0; i < 3; i++) house_mode_button_style(i, h_clim_mode == i);
         lv_obj_t * btns[2] = {h_clim_btn_minus, h_clim_btn_plus};
+        for(int i = 0; i < 2; i++) {
+            if(btns[i] && lv_obj_get_child_count(btns[i]) > 0)
+                lv_obj_set_style_text_color(lv_obj_get_child(btns[i], 0), lv_color_hex(dark ? COL_WHITE : COL_BLACK), 0);
+        }
+    }
+    if(h_card_boiler) {
+        ui_update_boiler();
+        for(int i = 0; i < 4; i++) house_boiler_mode_button_style(i, h_boiler_mode == i);
+        lv_obj_t * btns[2] = {h_boiler_btn_minus, h_boiler_btn_plus};
         for(int i = 0; i < 2; i++) {
             if(btns[i] && lv_obj_get_child_count(btns[i]) > 0)
                 lv_obj_set_style_text_color(lv_obj_get_child(btns[i], 0), lv_color_hex(dark ? COL_WHITE : COL_BLACK), 0);
@@ -5481,8 +5647,6 @@ static void build_house_pages(lv_obj_t * scr)
     lv_obj_set_pos(h_curtain_status, 78, 42);
     lv_obj_set_width(h_curtain_status, 120);
     lv_label_set_long_mode(h_curtain_status, LV_LABEL_LONG_DOT);
-    lv_obj_t * cchev = mk_label(h_card_curtain, f_icons_small, COL_GRAY_TEXT, "\uE5D8");
-    lv_obj_set_pos(cchev, 200, 56);
 
     h_card_tv = ov_card(house_overlay, 244, 306, 228, 94);
     h_home_card(h_card_tv);
@@ -5536,6 +5700,108 @@ static void build_house_pages(lv_obj_t * scr)
         lv_obj_add_event_cb(h_clim_mode_btn[i], house_clim_mode_cb, LV_EVENT_CLICKED, (void *)(intptr_t)i);
         house_mode_button_style(i, false);
     }
+
+    /* boiler card */
+    h_card_boiler = ov_card(house_overlay, 8, 604, 464, 240);
+    h_home_card(h_card_boiler);
+    lv_obj_t * btitle = mk_label(h_card_boiler, f_label, COL_WHITE, "Бойлер");
+    lv_obj_set_pos(btitle, 16, 6);
+    h_boiler_state_lbl = mk_label(h_card_boiler, f_state, COL_GRAY_TEXT, "—");
+    lv_obj_set_width(h_boiler_state_lbl, 140);
+    lv_obj_set_style_text_align(h_boiler_state_lbl, LV_TEXT_ALIGN_RIGHT, 0);
+    lv_obj_align(h_boiler_state_lbl, LV_ALIGN_TOP_RIGHT, -72, 10);
+    h_boiler_icon = mk_label(h_card_boiler, f_icons_large, COL_GRAY_TEXT, "\uE284");
+    lv_obj_set_pos(h_boiler_icon, 400, 8);
+
+    h_boiler_target_lbl = mk_label(h_card_boiler, f_value_big, COL_WHITE, "--°C");
+    lv_obj_set_pos(h_boiler_target_lbl, 16, 38);
+    lv_obj_set_width(h_boiler_target_lbl, 126);
+    h_boiler_btn_minus = house_small_btn(h_card_boiler, 150, 42, 38, 36, "−", house_boiler_step_cb, (void *)(intptr_t)-1);
+    h_boiler_btn_plus  = house_small_btn(h_card_boiler, 194, 42, 38, 36, "+", house_boiler_step_cb, (void *)(intptr_t)1);
+    lv_obj_t * bstep = mk_label(h_card_boiler, f_state, COL_GRAY_TEXT, "крок 5°C · 50–70");
+    lv_obj_set_pos(bstep, 244, 50);
+
+    for(int i = 0; i < 4; i++) {
+        int bx = 16 + i * 110;
+        h_boiler_mode_btn[i] = lv_obj_create(h_card_boiler);
+        lv_obj_set_pos(h_boiler_mode_btn[i], bx, 94);
+        lv_obj_set_size(h_boiler_mode_btn[i], 102, 34);
+        lv_obj_set_style_radius(h_boiler_mode_btn[i], 13, 0);
+        lv_obj_set_style_border_width(h_boiler_mode_btn[i], 0, 0);
+        lv_obj_set_style_shadow_width(h_boiler_mode_btn[i], 0, 0);
+        lv_obj_set_style_bg_color(h_boiler_mode_btn[i], lv_color_hex(0x2A3038), 0);
+        lv_obj_set_style_bg_opa(h_boiler_mode_btn[i], 160, 0);
+        lv_obj_set_style_pad_all(h_boiler_mode_btn[i], 0, 0);
+        lv_obj_remove_flag(h_boiler_mode_btn[i], LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_add_flag(h_boiler_mode_btn[i], LV_OBJ_FLAG_CLICKABLE);
+        h_boiler_mode_lbl[i] = mk_label(h_boiler_mode_btn[i], f_state, COL_WHITE, h_boiler_mode_name[i]);
+        lv_obj_center(h_boiler_mode_lbl[i]);
+        lv_obj_add_event_cb(h_boiler_mode_btn[i], house_boiler_mode_cb, LV_EVENT_CLICKED, (void *)(intptr_t)i);
+        house_boiler_mode_button_style(i, false);
+    }
+
+    lv_obj_t * btrack = lv_obj_create(h_card_boiler);
+    lv_obj_set_pos(btrack, 16, 140);
+    lv_obj_set_size(btrack, 416, 4);
+    lv_obj_set_style_radius(btrack, 2, 0);
+    lv_obj_set_style_bg_color(btrack, lv_color_hex(0x3A4250), 0);
+    lv_obj_set_style_bg_opa(btrack, 150, 0);
+    lv_obj_set_style_border_width(btrack, 0, 0);
+    lv_obj_set_style_pad_all(btrack, 0, 0);
+    lv_obj_remove_flag(btrack, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_remove_flag(btrack, LV_OBJ_FLAG_CLICKABLE);
+    h_boiler_scale_fill = lv_obj_create(h_card_boiler);
+    lv_obj_set_pos(h_boiler_scale_fill, 16, 140);
+    lv_obj_set_size(h_boiler_scale_fill, 0, 4);
+    lv_obj_set_style_radius(h_boiler_scale_fill, 2, 0);
+    lv_obj_set_style_bg_color(h_boiler_scale_fill, lv_color_hex(COL_BLUE), 0);
+    lv_obj_set_style_bg_opa(h_boiler_scale_fill, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(h_boiler_scale_fill, 0, 0);
+    lv_obj_set_style_pad_all(h_boiler_scale_fill, 0, 0);
+    lv_obj_remove_flag(h_boiler_scale_fill, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_remove_flag(h_boiler_scale_fill, LV_OBJ_FLAG_CLICKABLE);
+    h_boiler_scale_marker = lv_obj_create(h_card_boiler);
+    lv_obj_set_pos(h_boiler_scale_marker, 218, 134);
+    lv_obj_set_size(h_boiler_scale_marker, 12, 12);
+    lv_obj_set_style_radius(h_boiler_scale_marker, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_color(h_boiler_scale_marker, lv_color_hex(COL_WHITE), 0);
+    lv_obj_set_style_bg_opa(h_boiler_scale_marker, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_color(h_boiler_scale_marker, lv_color_hex(COL_BLUE), 0);
+    lv_obj_set_style_border_width(h_boiler_scale_marker, 2, 0);
+    lv_obj_set_style_pad_all(h_boiler_scale_marker, 0, 0);
+    lv_obj_remove_flag(h_boiler_scale_marker, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(h_boiler_scale_marker, LV_OBJ_FLAG_HIDDEN);
+    static const char * const bscale_labels[5] = {"50", "55", "60", "65", "70"};
+    for(int i = 0; i < 5; i++) {
+        lv_obj_t * tick = lv_obj_create(h_card_boiler);
+        lv_obj_set_pos(tick, 16 + i * 104 - 1, 136);
+        lv_obj_set_size(tick, 2, 8);
+        lv_obj_set_style_bg_color(tick, lv_color_hex(0x3A4250), 0);
+        lv_obj_set_style_bg_opa(tick, 150, 0);
+        lv_obj_set_style_border_width(tick, 0, 0);
+        lv_obj_set_style_pad_all(tick, 0, 0);
+        lv_obj_remove_flag(tick, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_remove_flag(tick, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_t * bl = mk_label(h_card_boiler, f_state, COL_GRAY_TEXT, bscale_labels[i]);
+        lv_obj_set_pos(bl, 16 + i * 104, 154);
+        lv_obj_set_width(bl, 32);
+        lv_obj_set_style_text_align(bl, LV_TEXT_ALIGN_CENTER, 0);
+    }
+
+    h_boiler_warm_lbl = mk_label(h_card_boiler, f_state, COL_GRAY_TEXT, "Нагріто води:");
+    lv_obj_set_pos(h_boiler_warm_lbl, 16, 192);
+    lv_obj_set_width(h_boiler_warm_lbl, 112);
+    h_boiler_warm_val = mk_label(h_card_boiler, f_small_bold, COL_WHITE, "-- L");
+    lv_obj_set_pos(h_boiler_warm_val, 130, 188);
+    lv_obj_set_width(h_boiler_warm_val, 94);
+    lv_obj_t * bt = mk_label(h_card_boiler, f_state, COL_GRAY_TEXT, "Залишилось:");
+    lv_obj_set_pos(bt, 230, 192);
+    lv_obj_set_width(bt, 112);
+    lv_label_set_long_mode(bt, LV_LABEL_LONG_CLIP);
+    h_boiler_time_val = mk_label(h_card_boiler, f_small_bold, COL_WHITE, "--");
+    lv_obj_set_pos(h_boiler_time_val, 344, 188);
+    lv_obj_set_width(h_boiler_time_val, 90);
+    ui_update_boiler();
 
     /* energy graph moved to the Електрика page */
 
@@ -5779,10 +6045,6 @@ static void build_overlays(lv_obj_t * scr)
     lv_obj_t * en_title = mk_label(h_card_energy, f_label, COL_WHITE, "Споживання електроенергії");
     lv_obj_set_pos(en_title, 44, 6);
     lv_obj_set_width(en_title, 406);
-    h_en_today_lbl = mk_label(h_card_energy, f_small, COL_GRAY_TEXT, "Сьогодні:");
-    lv_obj_set_pos(h_en_today_lbl, 16, 38);
-    h_en_today_val = mk_label(h_card_energy, f_small_bold, COL_GRAY_TEXT, "-- кВт·год");
-    lv_obj_set_pos(h_en_today_val, 120, 38);
 
     const int ptop = 78, pmid = 142, pbot = 206, px = 48, pw = 384;
     const int gy[3] = {ptop, pmid, pbot};
@@ -5901,7 +6163,7 @@ static void build_overlays(lv_obj_t * scr)
     lv_obj_set_pos(lbl_inv_out_icon, 12, 16);
     lv_obj_set_width(lbl_inv_out_icon, 34);
     lv_obj_set_style_text_align(lbl_inv_out_icon, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_t * pl1 = mk_label(ov_card_inv_priority, f_small, COL_WHITE, "Пріоритет роботи");
+    lv_obj_t * pl1 = mk_label(ov_card_inv_priority, f_small, COL_WHITE, "Пріоритет роботи:");
     lv_obj_set_pos(pl1, 58, 8);
     lbl_inv_out_val = mk_label(ov_card_inv_priority, f_small_bold, COL_WHITE, "--");
     lv_obj_set_pos(lbl_inv_out_val, 58, 38);

@@ -11,6 +11,12 @@ Home Assistant (REST API), керується з браузера, викори�
 > Все перевірено на живій панелі, включно з перезавантаженнями. Працює на «своєму» пристрої,
 > нічого не надсилає в хмару Tuya (Tuya-застосунок вимкнений із автозапуску).
 
+<!-- ha-marketplace:exclude-start -->
+[![Open your Home Assistant instance and open a repository in the Marketplace.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=WildeRNS&repository=moes-tpp05-panel&category=integration)
+
+**Встановлення з Marketplace або HACS** — кнопка вище відкриває репозиторій у вашому Home Assistant.
+<!-- ha-marketplace:exclude-end -->
+
 | Головний екран · темна | Дім · темна | Світло · темна |
 |---|---|---|
 | ![main dark](docs/dashboard.png) | ![house dark](docs/house_dark.png) | ![light dark](docs/light_dark.png) |
@@ -299,7 +305,7 @@ curl -s http://<panel-ip>:8080/state
 2. Вкладки «Дім» і «Світло» — задайте ID сутностей HA і назви світил; «Огляд» — перевірте стан,
    реле, Wi-Fi; «Екран і датчики» — яскравість, присутність, тему, скрінсейвер, час повернення
    вікон і поріг утримання; «Асистент» — розклад, мікрофон, гучність і pipeline.
-3. Встановіть кастомну інтеграцію HA (`ha/custom_components/tpp05_panel`) — див. розділ
+3. Встановіть кастомну інтеграцію HA (`custom_components/tpp05_panel`) — див. розділ
    «Home Assistant інтеграція» нижче; у config flow вкажіть `<panel-ip>:8080`.
 4. Перевірте, що `/tuya/data/ui/config.ini` має права `600`, а веб-панель недоступна з інтернету.
 
@@ -407,10 +413,21 @@ ssh -i ~/.ssh/moes_panel_ed25519 root@<panel-ip> \
   температура збільшеним шрифтом, режими Обігрів/Охолодження/Вимк.; замість плашки стану — іконка
   роботи справа зверху: червоний вогонь під час обігріву, синя сніжинка під час охолодження, сіра
   іконка живлення у вимкненому стані/очікуванні; підпис налаштовується полем `home_climate_label`),
-  графік споживання електроенергії перенесено вниз сторінки «Електрика» (підсумок за день і
-  погодинний графік 00:00–24:00; стовпці в темній темі — `0x22C55E`, у світлій — темніший
+  графік споживання електроенергії перенесено вниз сторінки «Електрика»
+  (погодинний графік 00:00–24:00; стовпці в темній темі — `0x22C55E`, у світлій — темніший
   `COL_GREEN` `0x1A9C4B`, як смуга заряду батареї на головному екрані). Вікна
   «Дім» і список світил використовують той самий затінений фон і ті самі картки, що й головний екран.
+* **Бойлер** (картка внизу сторінки «Дім»): `water_heater.boiler` з режимами
+  `eco` / `off` / `performance` / `electric` (кнопки «Еко», «Вимк.», «Буст», «Нагрівання»;
+  «Буст» — червона, «Нагрівання» — помаранчева), цільовою температурою з кроком 5 °C і
+  шкалою 50–70 °C; значення зберігаються в `sensor.boiler_warm_water_remaining`
+  («Нагріто води», L) і `sensor.boiler_u_vannii_bathroom_boiler_time_remaining`
+  («Залишилось»). «Нагріто води» фарбується динамічно: 0 — темно-синій, 1–100 —
+  помаранчевий, 101–180 — червоний. Іконка `water_heater` у шапці картки червона, коли
+  `binary_sensor.boiler_heating_status` = `on`, і сіра в інших станах; якщо сенсор
+  «Залишилось» повертає текст без цифр (наприклад, «вода не нагрівається»), показується
+  `--`. У картці «Штори»
+  шеврон-стрілку прибрано. На графіку «Споживання електроенергії» більше немає рядка «Сьогодні».
 * **Скрінсейвер** (вмикається/вимикається у веб-панелі, `screensaver`, типово увімкнено):
   коли екран «спить» (таймаут присутності), замість тьмяного дашборда показується притемнений
   фон (`bg.bin`, непрозорість 150/255 поверх чорного) і великий годинник по центру
@@ -475,7 +492,7 @@ ssh -i ~/.ssh/moes_panel_ed25519 root@<panel-ip> \
     режим/розклад асистента,
     розпізнавання/звук, погода й клімат, ТВ і статус HA, енергія); технічні групи сутностей
     згорнуті;
-  * сутності HA (100 полів, з підписами; групи «Головний екран», «BMS», «Електрика», «Інвертор», «Дім» — 12 світил домашнього списку, 21 редагована назва сторінки «Світло», системні поля дашборду та `home_grid` для `binary_sensor.oblenergo_grid`) → `POST /save`, `/tuya/data/ui/entities.ini`, застосовується за ~5 с;
+  * сутності HA (104 поля, з підписами; групи «Головний екран», «BMS», «Електрика», «Інвертор», «Дім» — 12 світил домашнього списку, 21 редагована назва сторінки «Світло», системні поля дашборду та `home_grid` для `binary_sensor.oblenergo_grid`) → `POST /save`, `/tuya/data/ui/entities.ini`, застосовується за ~5 с;
   * погода на скрінсейвері: світч `weather_on` і поле `weather_entity` у групі «Погода на скрінсейвері» вкладки «Екран і датчики»; сутність зберігається в `entities.ini` (перезапис одного ключа, решта полів /save не зачіпає);
   * датчики й пороги: автояскравість за lux (логарифмічна крива до `lux_bright_max`, типово 100.00 lx;
     крок lux-налаштувань 0.01 lx), сон за ToF-присутністю (таймаут, яскравість/вимкнення),
@@ -517,8 +534,8 @@ panel-ui/            C-застосунок LVGL (main.c ~186 КБ), lv_conf.h, 
 panel-ui/assistant.c, assistant.h
                      голосовий асистент: wake word → HA Assist WebSocket → TTS, оверлей
 panel-ui/wake/       локальний wake word (ESPHome micro-wake-word alexa v2 + TFLM), чімбл
-ha/custom_components/tpp05_panel/
-                     кастомна інтеграція Home Assistant (config flow, сутності, brand/)
+custom_components/tpp05_panel/
+                     кастомна інтеграція Home Assistant (config flow, сутності, brand/), формат Marketplace/HACS
 wakeword_service/    експериментальний хост-сервіс openWakeWord ONNX (TCP fallback, 10710)
 panel/init.d/        S99tuya-app (наш автозапуск), S60dropbear
 panel/scripts/       btproxy_ctl.sh, zigbee_bridge.sh  → класти в /tuya/data/bin/
@@ -675,10 +692,13 @@ ToF — `in_distance_raw` (scale 1, мм). `bg_opa_dark`, `bg_opa_light` — н�
 
 ## Home Assistant інтеграція (`tpp05_panel`)
 
-Кастомна інтеграція для HA лежить у `ha/custom_components/tpp05_panel/` (v0.2.10, домен
+Кастомна інтеграція для HA лежить у `custom_components/tpp05_panel/` (v0.2.11, домен
 `tpp05_panel`). Опитує панель раз на 3 с (`GET /state` + `GET /api/settings`), а керує через
 `POST /api/settings` (form-urlencoded, часткове оновлення), `POST /control` (`wake`, `theme_toggle`)
-і `POST /api/assist_pipeline` (id обраного Assist pipeline). Створює один пристрій
+і `POST /api/assist_pipeline` (id обраного Assist pipeline). Під час короткого перезапуску
+застосунку панелі (деплой, reboot) координатор до 90 с віддає останні відомі дані, щоб не
+засмічувати журнал HA помилками `UpdateFailed`; після цього переходить на рідший retry (30 с).
+Створює один пристрій
 `TPP05 Panel (<host>)` з усіма сутностями; працює по локальній мережі, без хмари.
 
 Пристрій є **Assist-сателітом** HA: платформа `assist_satellite` додає сутність
@@ -689,19 +709,35 @@ ToF — `in_distance_raw` (scale 1, мм). `bg_opa_dark`, `bg_opa_light` — н�
 використовує його в наступному `assist_pipeline/run`. Приміщення (area) задається для пристрою
 панелі в HA — сателіт успадковує area пристрою.
 
-### Встановлення
+### Встановлення з Marketplace або HACS
+
+<!-- ha-marketplace:exclude-start -->
+[![Open your Home Assistant instance and open a repository in the Marketplace.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=WildeRNS&repository=moes-tpp05-panel&category=integration)
+
+Кнопка відкриває репозиторій у Marketplace (Home Assistant 2026.11+) або в HACS (старіші
+версії). Якщо Marketplace ще не знає репозиторій, він запропонує додати його з посилання;
+для цього потрібне підключення GitHub.
+
+**Marketplace:** натисніть кнопку вище → **Add from link** / **Install** → дочекайтеся релізу
+`v0.2.11` і встановіть його. **HACS:** у HACS відкрийте меню → **Custom repositories** →
+`https://github.com/WildeRNS/moes-tpp05-panel`, category **Integration** → **Add** → знайдіть
+**MOES TPP05 Panel** → **Download**.
+
+**Вручну (для розробки):**
 
 ```sh
-cp -r ha/custom_components/tpp05_panel /config/custom_components/
+cp -r custom_components/tpp05_panel /config/custom_components/
 # у цьому хості /config = /mnt/homeassistant
 ```
 
-1. Перезапустити Home Assistant.
-2. **Налаштування → Пристрої та служби → Додати інтеграцію → MOES TPP05 Panel** → host і port
-   панелі (типово `192.168.5.140:8080`). Config flow перевіряє `GET /state` (мусить бути `lux`).
-3. Brand-іконка та лого лежать у `ha/custom_components/tpp05_panel/brand/`: `icon.png` 256×256,
-   `icon@2x.png` 512×512, `logo.png` 512×256, `logo@2x.png` 1024×512. Після копіювання/оновлення —
-   перезапуск HA. Зараз іконка й лого **тимчасові**, зроблені з мокапа панелі.
+Після встановлення/оновлення перезапустіть Home Assistant, потім:
+**Налаштування → Пристрої та служби → Додати інтеграцію → MOES TPP05 Panel** → host і port
+панелі (типово `192.168.5.140:8080`). Config flow перевіряє `GET /state` (мусить бути `lux`).
+
+Brand-іконка та лого лежать у `custom_components/tpp05_panel/brand/`: `icon.png` 256×256,
+`icon@2x.png` 512×512, `logo.png` 512×256, `logo@2x.png` 1024×512. Зараз іконка й лого
+**тимчасові**, зроблені з мокапа панелі.
+<!-- ha-marketplace:exclude-end -->
 
 ### Сутності
 
